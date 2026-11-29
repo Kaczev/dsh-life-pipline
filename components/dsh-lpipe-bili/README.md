@@ -18,13 +18,13 @@
 
 ### 浏览与观看
 
-- `bili_browse` 可以看首页推荐、搜索关键词、查看 UP 主最新投稿或找相关视频。
-- `bili_video` 默认返回视频详情和分 P，也可以读评论、字幕、分镜、缩略图索引或弹幕。分 P 默认取链接中的 `p`，没有则取第 1 P。
+- `bili_browse` 可以看首页推荐、搜索关键词、查看 UP 主最新投稿或找相关视频。可以组合筛选条件，各种浏览方式都支持 `limit`。有 `nextCursor` 时，把它作为下一次的 `cursor` 即可继续。
+- `bili_video` 默认返回视频详情和分 P，也可以读评论、字幕、分镜、缩略图索引或弹幕。用 `part` 或链接中的 `p` 选择分 P。两者都省略时，详情列出所有分 P，字幕、分镜、索引和弹幕使用第 1 P。
 - `bili_account` 可以检查登录状态和分镜环境，也可以开始、轮询或取消扫码登录。
 
-分镜默认取起点后的 3 分钟，单次最多 10 分钟。缩略图索引使用站点已有的图和时间戳，适合定位画面。多 P 可以请求 `all`，达到单次上限时，将返回的下一 P 链接和 `all` 一起传入即可继续。弹幕摘要来自站点接口的样本，仅供了解观众在什么时间说了什么。
+分镜默认取起点后的 3 分钟，单次最多 10 分钟。结果附实际取帧区间和该区间可读取的站点字幕。同一账号下再次观看同一分 P 时，可以复用保留期内的下载。字幕单独读取时默认取 10 分钟，也可以指定更长区间。字幕超过单次文本预算时，会在区间内节选并标记。
 
-字幕每次最多读取 10 分钟、300 条。站点没有可用字幕，或字幕时长明显超过当前分 P 时，会返回原因。字幕工具仅读取站点字幕。账号权限、平台风控、视频可访问性和外部程序故障都可能影响结果。
+缩略图索引使用站点的图和时间戳来定位画面。站点缺少可用时间表时，一次调用最多为一个分 P 补取开头 3 分钟的分镜。`all` 会保留已经取得的分 P。返回 `nextVideo` 时，将该链接和 `all` 一起传入即可续取。弹幕较少时直接列出带时间的消息，较多时对站点接口返回的样本做摘要。
 
 ### 数据与常见问题
 
@@ -52,13 +52,13 @@ Storyboards additionally require discoverable ffmpeg, ffprobe and yt-dlp executa
 
 ### Browse and watch
 
-- `bili_browse` finds homepage recommendations, keyword matches, an uploader's latest videos, or related videos.
-- `bili_video` defaults to video details and parts. It also reads comments, subtitles, storyboards, thumbnail indexes, and danmaku. The part defaults to the URL's `p` value or 1.
+- `bili_browse` finds homepage recommendations, keyword matches, an uploader's latest videos, or related videos. Selectors can be combined, and `limit` applies to every mode. When the result includes `nextCursor`, pass it as `cursor` to continue.
+- `bili_video` defaults to video details and parts. It also reads comments, subtitles, storyboards, thumbnail indexes, and danmaku. Select a part with `part` or the URL's `p` value. Without either, details list all parts, while subtitles, storyboards, indexes, and danmaku use part 1.
 - `bili_account` shows login and storyboard readiness and lets you begin, poll, or cancel a QR sign-in.
 
-Storyboards sample the first 3 minutes after the selected start by default, with a 10-minute maximum per call. Thumbnail indexes use the site's images and timestamps to help locate frames. Request `all` for every part. If the call reaches its delivery limit, pass the returned link with `all` to continue from the next part. Danmaku summarizes a site sample of timed viewer messages.
+Storyboards sample the next 3 minutes by default, up to 10 minutes per call. The result includes the actual window and any site captions available for that window. Repeat views of the same part can reuse a retained download in the same account. Subtitle requests default to 10 minutes and accept a longer explicit range. The result indicates when captions were sampled to fit the text budget.
 
-Subtitles are limited to 10 minutes and 300 entries per request. The subtitle tool reports when the site captions are missing or when their duration clearly exceeds the selected part. It reads site captions only. Account access, platform restrictions, video availability and external-program failures can affect results.
+Thumbnail indexes use the site's images and timestamps to locate frames. If a timestamp map is unavailable, the call can generate a storyboard for the first 3 minutes of one part. An `all` request keeps the parts already retrieved. If the result includes `nextVideo`, pass that link with `all` to continue. Small danmaku samples list timed messages directly. Larger samples are summarized.
 
 ### Data and troubleshooting
 

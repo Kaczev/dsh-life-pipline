@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { BiliApi } from '../src/api.mjs';
+import { BiliApi, BiliError } from '../src/api.mjs';
+import { createTools } from '../src/tools.mjs';
 import { createSiteMedia } from '../src/site-media.mjs';
 
 const bvid = 'BV1xx411c7mD';
@@ -12,7 +13,7 @@ const shot = (image=['//bimp.hdslb.com/sheet.jpg'])=>apiResponse({
   image, index:[0,0,16], img_x_len:2, img_y_len:2, img_x_size:480, img_y_size:270,
 });
 
-function setup(handle) {
+function setup(handle, watch) {
   const requests=[], saved=[];
   let cookieReads=0;
   const api = new BiliApi({gap:0, now:()=>0, cookie:async()=>{cookieReads++;return 'test=account';}, fetch:async(input,options)=>{
@@ -22,7 +23,7 @@ function setup(handle) {
     assert.ok(options.signal instanceof AbortSignal);
     return handle(url,options);
   }});
-  const site = createSiteMedia({api, saveImages:async items=>{
+  const site = createSiteMedia({api, watch, saveImages:async items=>{
     saved.push(...items);
     return items.map(item=>({attachmentId:item.name}));
   }});
@@ -72,7 +73,9 @@ test('oversized all-part index returns completed parts and where to resume',asyn
 test('public media rejects unsafe sheet URLs before fetching them',async()=>{
   for (const sheet of ['https://evil.example/sheet.jpg','https://bimp.hdslb.com:8443/sheet.jpg','https://test@bimp.hdslb.com/sheet.jpg']) {
     const {site,requests}=setup(url=>url.pathname.endsWith('/pagelist')?apiResponse(pages):shot([sheet]));
-    await assert.rejects(site.index({video}),/域名/);
+    const result=await site.index({video});
+    assert.equal(result.code,'UPSTREAM_RESPONSE');
+    assert.match(result.reason,/域名/);
     assert.equal(requests.length,2);
   }
 });
@@ -81,8 +84,10 @@ test('index requests share site cooldown with the original browsing calls',async
   const {site,api,requests,saved}=setup(url=>{
     if (url.pathname.endsWith('/pagelist')) return apiResponse(pages);
     return Response.json({code:-352});
-  });
-  await assert.rejects(site.index({video}),/停止请求十分钟/);
+  },()=>assert.fail('rate-limited calls must not generate a storyboard'));
+  const index=await site.index({video});
+  assert.equal(index.code,'RATE_LIMITED');
+  assert.equal(index.retryAfterSeconds,600);
   await assert.rejects(api.video({video}),/冷却/);
   assert.equal(requests.length,2);
   assert.equal(saved.length,0);
@@ -100,14 +105,108 @@ test('danmaku uses the selected part and does not compare a part with the entire
   assert.equal(unknown.part,2);
   assert.equal(unknown.fetched,1);
   assert.equal(unknown.siteCount,null);
-  assert.match(unknown.text,/0:01.*Here is a viewer comment/);
-  assert.doesNotMatch(unknown.text,/10000|video_locate/);
+  assert.deepEqual(unknown.messages,[{time:1.2,text:'Here is a viewer comment.'}]);
+  assert.equal(unknown.text,undefined);
+  assert.equal(unknown.sampled,undefined);
   partCount=100;
   const known=await site.danmaku({video});
   assert.equal(known.siteCount,100);
-  assert.match(known.text,/1\.0%/);
+  assert.equal(known.sampled,true);
   assert(requests.every(r=>r.options.headers.cookie===undefined));
   assert.equal(cookieReads(),0);
+});
+
+test('the empty videoshot table from the main session falls back in the same call',async()=>{
+  const id='BV1QoxX6NEGk';
+  const {api,site,requests,saved}=setup(url=>{
+    if (url.pathname.endsWith('/pagelist')) return apiResponse([{page:1,cid:43327030968,duration:241}]);
+    assert.equal(url.searchParams.get('index'),'1');
+    return apiResponse({image:['//bimp.hdslb.com/1.jpg','//bimp.hdslb.com/2.jpg'],index:[],img_x_len:10,img_y_len:10});
+  },async args=>{
+    assert.deepEqual(args,{video:id,part:1,from:0,to:180});
+    return {part:1,coverage:{from:0,to:180},nextFrom:180,images:[{attachmentId:'storyboard'}]};
+  });
+  const [,tool]=createTools({api,site});
+  const result=await tool.execute({video:id,action:'index'});
+  assert.equal(result.available,true);
+  assert.deepEqual(result.parts,[]);
+  assert.equal(result.failures[0].code,'INDEX_UNAVAILABLE');
+  assert.deepEqual(result.storyboards,[{part:1,source:'storyboard',firstImage:1,sheetCount:1,coverage:{from:0,to:180},nextFrom:180}]);
+  assert.deepEqual(result.images,[{attachmentId:'storyboard'}]);
+  assert.equal(requests.filter(r=>r.url.pathname.endsWith('/videoshot')).length,3);
+  assert.equal(saved.length,0);
+});
+
+test('all-part index keeps successful parts and falls back for at most one missing table',async()=>{
+  const calls=[];
+  const {site}=setup(url=>{
+    if (url.pathname.endsWith('/pagelist')) return apiResponse([...pages,{page:3,cid:13,duration:80}]);
+    if (url.pathname.endsWith('/videoshot')) {
+      if (url.searchParams.get('cid')==='11') return shot();
+      return apiResponse({image:['//bimp.hdslb.com/1.jpg'],index:[],img_x_len:2,img_y_len:2});
+    }
+    return new Response(jpeg);
+  },async (args,_signal,opts)=>{
+    calls.push(args.part);
+    assert.equal(opts.maxSheets,15);
+    return {part:args.part,coverage:{from:0,to:80},images:[{attachmentId:'p2-storyboard'}]};
+  });
+  const result=await site.index({video:bvid,part:'all'});
+  assert.deepEqual(calls,[2]);
+  assert.deepEqual(result.parts.map(p=>[p.part,p.firstImage]),[[1,1]]);
+  assert.deepEqual(result.storyboards.map(p=>[p.part,p.firstImage]),[[2,2]]);
+  assert.deepEqual(result.failures.map(f=>[f.part,f.code]),[[2,'INDEX_UNAVAILABLE'],[3,'INDEX_UNAVAILABLE']]);
+  assert.deepEqual(result.images.map(a=>a.attachmentId),[`bili-index-${bvid}-p1-1.jpg`,'p2-storyboard']);
+});
+
+test('later rate limiting preserves partial index and skips any fallback',async()=>{
+  const many=[...pages,{page:3,cid:13,duration:80}];
+  const {site}=setup(url=>{
+    if (url.pathname.endsWith('/pagelist')) return apiResponse(many);
+    if (url.pathname.endsWith('/videoshot')) {
+      switch (url.searchParams.get('cid')) {
+        case '11': return shot();
+        case '12': return apiResponse({image:[],index:[]});
+        default: return Response.json({code:-352});
+      }
+    }
+    return new Response(jpeg);
+  },()=>assert.fail('must honor the shared cooldown'));
+  const result=await site.index({video:bvid,part:'all'});
+  assert.deepEqual(result.parts.map(p=>p.part),[1]);
+  assert.deepEqual(result.failures.map(f=>[f.part,f.code]),[[2,'INDEX_UNAVAILABLE'],[3,'RATE_LIMITED']]);
+  assert.equal(result.nextPart,3);
+  assert.equal(result.storyboards.length,0);
+});
+
+test('a missing storyboard dependency leaves the original index issue and a recovery reason',async()=>{
+  const {site}=setup(url=>{
+    if (url.pathname.endsWith('/pagelist')) return apiResponse(pages);
+    return apiResponse({index:[],image:[]});
+  },async()=>{
+    throw new BiliError('分镜下载需要 yt-dlp。',{code:'MISSING_DEPENDENCY',dependency:'yt-dlp'});
+  });
+  const result=await site.index({video});
+  assert.equal(result.available,false);
+  assert.equal(result.code,'INDEX_UNAVAILABLE');
+  assert.equal(result.failures[0].part,2);
+  assert.deepEqual(result.failures[0].fallback,{available:false,code:'MISSING_DEPENDENCY',dependency:'yt-dlp',reason:'分镜下载需要 yt-dlp。'});
+});
+
+test('small danmaku samples return timed messages without inferring trends',async()=>{
+  for (const count of [3,10]) {
+    const {site}=setup(url=>{
+      if (url.pathname.endsWith('/pagelist')) return apiResponse(pages);
+      if (url.pathname.endsWith('/view')) return apiResponse({pages:[pages[0],{...pages[1],danmaku:count}]});
+      return new Response(`<i>${Array.from({length:count},(_,i)=>`<d p="${count-i},1,25,1,1,0,x,4">Message ${i}</d>`).join('')}</i>`);
+    });
+    const result=await site.danmaku({video});
+    assert.equal(result.fetched,count);
+    assert.equal(result.messages.length,count);
+    assert.equal(result.messages[0].time,1);
+    assert.equal(result.text,undefined);
+    assert.equal(result.sampled,undefined);
+  }
 });
 
 test('aborted public-media calls stop before further requests or saving attachments',async()=>{

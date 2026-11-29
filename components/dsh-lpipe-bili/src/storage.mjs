@@ -8,10 +8,13 @@ export async function cleanupDownloads(root, days, active=new Set(), now=Date.no
   let removed=0;
   for(const e of await readdir(root,{withFileTypes:true}).catch(e=>{if(e.code==='ENOENT') return []; throw e;})) {
     if(!e.isDirectory()||!/^watch-[a-f0-9-]{36}$/.test(e.name)||active.has(e.name)) continue;
-    const dir=join(root,e.name), st=await lstat(dir);
-    if(st.isSymbolicLink()||st.mtimeMs>=now-days*86400000) continue;
+    const dir=join(root,e.name), st=await lstat(dir).catch(error=>{if(error.code==='ENOENT') return null; throw error;});
+    if(!st?.isDirectory()||st.mtimeMs>=now-days*86400000||active.has(e.name)) continue;
+    // Reserve the expired directory before any further await so a new watcher will not reuse it.
+    active.add(e.name);
     async function clear(path) {for(const f of await readdir(path,{withFileTypes:true})) {const p=join(path,f.name); const s=await lstat(p); if(s.isSymbolicLink()) throw Error('临时目录包含链接，跳过清理'); if(s.isDirectory()) await clear(p); else if(s.isFile()) {const again=await lstat(p); if(again.ino===s.ino && again.mtimeMs===s.mtimeMs) await unlink(p);} } await rmdir(path);}
     try {await clear(dir); removed++;} catch { /* leave unrecognized/racing files intact */ }
+    finally {active.delete(e.name);}
   }
   return {removed};
 }

@@ -53,14 +53,23 @@ test('new tools route all existing views and keep account status read-only',asyn
   const collect=name=>(...args)=>{calls.push([name,...args]);return {name};};
   const host=new AbortController();
   const [browse,video,account]=createTools({
-    api:Object.fromEntries(['feed','search','uploader','related','video','comments','subtitles'].map(k=>[k,collect(k)])),
+    api:{
+      ...Object.fromEntries(['feed','search','uploader','related'].map(name=>[name,(args,signal)=>{
+        collect(name)(args,signal);
+        return {items:[{bvid:'BV1xx411c7mE',title:'test',mid:'123'}],nextPage:null};
+      }])),
+      ...Object.fromEntries(['video','comments','subtitles'].map(name=>[name,collect(name)])),
+    },
     site:{index:collect('index'),danmaku:collect('danmaku')}, watch:collect('storyboard'),
     login:{action:collect('login')}, status:collect('status'), saveQr:value=>value, signal:host.signal,
   });
   const id='BV1xx411c7mD';
-  for(const [args,expected] of [[{},'feed'],[{query:'test',page:2},'search'],[{mid:'123'},'uploader'],[{video:id},'related']]) {
-    assert.equal((await browse.execute(args)).name,expected);
+  for(const [args,expected] of [[{},'feed'],[{query:'test',page:2,limit:3},'search'],[{mid:'123',limit:3},'uploader'],[{video:id,limit:3},'related'],[{query:'test',mid:'123'},'uploader']]) {
+    const result=await browse.execute(args);
+    assert.equal(calls.at(-1)[0],expected);
+    assert.equal(result.items.length,1);
   }
+  assert.equal((await browse.execute({video:id,page:2})).items.length,0);
   for(const [action,extra,expected] of [[undefined,{},'video'],['comments',{root:'999'},'comments'],['subtitles',{from:3},'subtitles'],['storyboard',{to:10},'storyboard'],['index',{part:'all'},'index'],['danmaku',{part:2},'danmaku']]) {
     assert.equal((await video.execute({video:id,action,...extra})).name,expected);
     assert.deepEqual(calls.at(-1)[1],{video:id,...extra});
@@ -71,16 +80,20 @@ test('new tools route all existing views and keep account status read-only',asyn
     assert.deepEqual(calls.at(-1),['login',expected]);
   }
   const count=calls.length;
-  await assert.rejects(browse.execute({query:'test',mid:'123'}),/at most one/);
-  await assert.rejects(browse.execute({query:'test',limit:2}),/only for homepage/);
-  await assert.rejects(browse.execute({video:id,page:2}),/page is only/);
-  await assert.rejects(video.execute({video:id,action:'index',from:3}),/only for subtitles/);
-  await assert.rejects(video.execute({video:id,action:'danmaku',part:'all'}),/only for index/);
-  await assert.rejects(video.execute({video:id,action:'__proto__'}),/Unknown video action/);
-  await assert.rejects(video.execute({video:id,page:2}),/only for comments/);
+  assert.equal((await browse.execute({video:'BV-malformed'})).code,'INVALID_VIDEO_ID');
+  for (const [args,reason] of [
+    [{action:'index',from:3},/only for subtitles/],
+    [{action:'danmaku',part:'all'},/only for index/],
+    [{action:'__proto__'},/Unknown video action/],
+    [{page:2},/only for comments/],
+  ]) {
+    const result=await video.execute({video:id,...args});
+    assert.equal(result.code,'INVALID_ARGUMENT');
+    assert.match(result.reason,reason);
+  }
   const execution=new AbortController();
   execution.abort();
-  await assert.rejects(browse.execute({},execution),{name:'AbortError'});
+  await assert.rejects(browse.execute({},{signal:execution.signal}),{name:'AbortError'});
   host.abort();
   await assert.rejects(video.execute({video:id}),{name:'AbortError'});
   assert.equal(calls.length,count);
@@ -103,7 +116,7 @@ test('subtitles infer part, clamp the window and reject a mismatched full track'
   assert.deepEqual(result.lines,[{from:12,to:13,text:'first'}]);
   assert.equal((await api.subtitles({video,part:1,from:10})).to,610);
   assert.deepEqual(selected,[22,11]);
-  await assert.rejects(api.subtitles({video,part:1,to:601}),/最多 600/);
+  assert.equal((await api.subtitles({video,part:1,to:900})).to,900);
   await assert.rejects(api.subtitles({video,from:90}),/长于 0/);
   rows=[...rows,{from:180,to:190,content:'another video'}];
   const wrong=await api.subtitles({video,to:30});

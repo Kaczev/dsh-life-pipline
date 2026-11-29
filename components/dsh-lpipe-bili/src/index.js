@@ -31,8 +31,8 @@ export function apply(ctx,config={}) {
   const saveQr=async value=>{const {image,...rest}=value;if(!image)return rest;const match=/^data:image\/png;base64,([A-Za-z0-9+/=]+)$/.exec(image);if(!match)throw Error('二维码图像无效');return {...rest,images:[await ctx.attachments.saveImage({data:Buffer.from(match[1],'base64'),mediaType:'image/png',name:'bili-login.png'})]};};
   const status=async()=>{const state=await login.status();const {image,...safeLogin}=state.login;return {...state,login:safeLogin,prerequisites:await prerequisites(),downloadRetentionDays:retentionDays(config)};};
   ctx.effect(()=>registerRpc(ctx,{login,status,getRetention:()=>retentionDays(config),setRetention:async value=>{const days=retentionDays({downloadRetentionDays:value});await ctx.configEditor.edit(ctx.fiber.entry,current=>({...current,downloadRetentionDays:days}));return {downloadRetentionDays:days};}}));
-  const watch=createWatch({api,login,directory,active,saveImages});
-  const site = createSiteMedia({api, saveImages:items=>ctx.attachments.saveImages(items)});
+  const watch=createWatch({api,login,directory,active,saveImages,signal:controller.signal});
+  const site = createSiteMedia({api, watch, saveImages:items=>ctx.attachments.saveImages(items)});
   for (const tool of createTools({api, login, status, saveQr, watch, site, signal:controller.signal})) {
     ctx.effect(()=>registerMainTool(ctx,tool));
   }

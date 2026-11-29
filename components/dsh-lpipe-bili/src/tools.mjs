@@ -1,3 +1,6 @@
+import { BiliError, biliErrorResult } from './api.mjs';
+import { browse } from './browse.mjs';
+
 const video = {type:'string', description:'BV ID or Bilibili video URL.'};
 const page = {type:'integer', minimum:1, maximum:10000};
 const seconds = {type:'number', minimum:0};
@@ -8,28 +11,20 @@ export function renderResult(_args, value) {
   return [{type:'text',text:JSON.stringify(text)}, ...images.map(attachment=>({type:'image',attachment}))];
 }
 
-function browse(api, args, signal) {
-  const {query, mid, video, page, limit} = args;
-  const selected = [query, mid, video].filter(value=>value!==undefined);
-  if (selected.length > 1) throw Error('Choose at most one of query, mid, or video.');
-  if (selected.length && limit!==undefined) throw Error('limit is only for homepage recommendations.');
-  if (video!==undefined && page!==undefined) throw Error('page is only for recommendations, search, or uploader results.');
-  if (query!==undefined) return api.search({query,page}, signal);
-  if (mid!==undefined) return api.uploader({mid,page}, signal);
-  if (video!==undefined) return api.related({video}, signal);
-  return api.feed({page,limit}, signal);
-}
-
 function videoView(handlers, args, signal) {
   const {action='info', ...fields} = args;
   const handler = handlers[action];
-  if (!Object.hasOwn(handlers, action)) throw Error('Unknown video action.');
+  if (!Object.hasOwn(handlers, action)) throw new BiliError('Unknown video action.', {code:'INVALID_ARGUMENT'});
   const {page, root, part, from, to} = fields;
-  if ((page!==undefined || root!==undefined) && action!=='comments') throw Error('page and root are only for comments.');
+  if ((page!==undefined || root!==undefined) && action!=='comments') {
+    throw new BiliError('page and root are only for comments.', {code:'INVALID_ARGUMENT'});
+  }
   const hasRange = action==='subtitles' || action==='storyboard';
-  if ((from!==undefined || to!==undefined) && !hasRange) throw Error('from and to are only for subtitles or storyboard.');
-  if (part==='all' && action!=='index') throw Error('part can be all only for index.');
-  if (part!==undefined && !hasRange && action!=='index' && action!=='danmaku') throw Error('part is only for subtitles, storyboard, index, or danmaku.');
+  if ((from!==undefined || to!==undefined) && !hasRange) {
+    throw new BiliError('from and to are only for subtitles or storyboard.', {code:'INVALID_ARGUMENT'});
+  }
+  if (part==='all' && action!=='index') throw new BiliError('part can be all only for index.', {code:'INVALID_ARGUMENT'});
+  if (part!==undefined && action==='comments') throw new BiliError('Comments apply to the whole video.', {code:'INVALID_ARGUMENT'});
   return handler(fields, signal);
 }
 
@@ -42,27 +37,35 @@ export function createTools({api, watch, site, login, status, saveQr, signal:hos
       const signals = [hostSignal, execution?.signal].filter(Boolean);
       const signal = signals.length ? AbortSignal.any(signals) : undefined;
       signal?.throwIfAborted();
-      const result = await call(args, signal);
-      signal?.throwIfAborted();
-      return result;
+      try {
+        const result = await call(args, signal);
+        signal?.throwIfAborted();
+        return result;
+      } catch (error) {
+        signal?.throwIfAborted();
+        const unavailable = biliErrorResult(error);
+        if (unavailable) return unavailable;
+        throw error;
+      }
     },
   });
   return [
-    tool('bili_browse', 'Find Bilibili videos by keyword, uploader, or related video. Omit all selectors for homepage recommendations.', {
+    tool('bili_browse', 'Find Bilibili videos by keyword, uploader, or related video. Combine selectors to narrow the results. Omit all selectors for homepage recommendations.', {
       query:{type:'string', minLength:1, maxLength:200, description:'Search keywords.'},
       mid:{type:'string', pattern:'^[1-9][0-9]{0,19}$', description:'Uploader ID.'},
       video:{...video, description:'BV ID or Bilibili video URL to find related videos for.'},
-      page:{...page, description:'Results page. Defaults to 1.'},
-      limit:{type:'integer', minimum:1, maximum:30, description:'Number of recommendations to return. Defaults to 12.'},
+      page:{...page, description:'Starting results page. Defaults to 1.'},
+      limit:{type:'integer', minimum:1, maximum:30, description:'Maximum number of videos to return. Defaults to 12 for homepage recommendations or 20 otherwise.'},
+      cursor:{type:'string', minLength:1, maxLength:128, description:'`nextCursor` from the previous result. Use alone or with `limit`.'},
     }, [], (args,signal)=>browse(api,args,signal)),
-    tool('bili_video', '`info` returns video details and parts. `comments` reads the comment section. `subtitles` reads site captions. `storyboard` returns sampled frames from a time range. `index` maps site thumbnails to timestamps. `danmaku` summarizes timed viewer messages.', {
+    tool('bili_video', '`info` returns video details and parts. `comments` reads the comment section. `subtitles` reads site captions. `storyboard` returns sampled frames and available site captions from a time range. `index` maps site thumbnails to timestamps, with sampled frames if the timeline is unavailable. `danmaku` reads or summarizes timed viewer messages.', {
       video,
       action:{type:'string', enum:videoActions, description:'Video view. Defaults to `info`.'},
       page:{...page, description:'Comment or reply page. Defaults to 1.'},
       root:{type:'string', pattern:'^[0-9]{1,20}$', description:'Parent comment ID for replies. Omit or use `0` for top comments.'},
-      part:{anyOf:[{type:'integer', minimum:1, maximum:200}, {type:'string', enum:['all']}], description:"Video part. Defaults to the URL's `p` value or 1. Use `all` to index every part."},
-      from:{...seconds, description:'Start time in seconds. Defaults to 0.'},
-      to:{...seconds, description:'End time in seconds. Defaults to 600 seconds after `from` for `subtitles` or 180 for `storyboard`, capped at the end of the part. The range must be longer than 0 and at most 600 seconds.'},
+      part:{anyOf:[{type:'integer', minimum:1, maximum:200}, {type:'string', enum:['all']}], description:"Video part. Defaults to the URL's `p` value or 1, except `info` lists all parts when none is selected. Use `all` to index every part."},
+      from:{...seconds, description:'Start time in seconds for subtitles or storyboard. Defaults to 0.'},
+      to:{...seconds, description:'End time in seconds for subtitles or storyboard. Defaults to 600 seconds after `from` for subtitles or 180 for storyboard, capped at the end of the part. Storyboards cover up to 600 seconds per call.'},
     }, ['video'], (args,signal)=>videoView({
       info:(fields,s)=>api.video(fields,s), comments:(fields,s)=>api.comments(fields,s),
       subtitles:(fields,s)=>api.subtitles(fields,s), storyboard:watch,

@@ -3,10 +3,11 @@
 - [README.md](README.md)：用法、设置页、RPC、存储和验证边界。
 - [src/index.js](src/index.js)：宿主注册、仅主会话的自由浏览系统提示词和生命周期；[作用域回归](test/prompt.test.mjs)。
 - [src/tools.mjs](src/tools.mjs)：浏览、视频、账号三个模型工具与图像交付。
+- [src/browse.mjs](src/browse.mjs)：浏览筛选、限量和续接。[浏览回归](test/browse.test.mjs)
 - [src/api.mjs](src/api.mjs)：只读 API、WBI、限流、视频区间与字幕。
-- [src/site-media.mjs](src/site-media.mjs)：缩略图索引、弹幕与公开资源请求；[接口回归](test/site-media.test.mjs)。
+- [src/site-media.mjs](src/site-media.mjs)：缩略图索引、分镜回退、弹幕与公开资源请求。[接口回归](test/site-media.test.mjs)
 - [src/login.mjs](src/login.mjs)、[src/vendor/auth.mjs](src/vendor/auth.mjs)：宿主凭据与扫码流程。
-- [src/watch.mjs](src/watch.mjs)、[src/storyboard-worker.mjs](src/storyboard-worker.mjs)：下载和隔离分镜。
+- [src/watch.mjs](src/watch.mjs)、[src/storyboard-worker.mjs](src/storyboard-worker.mjs)：下载复用、隔离分镜与同区间字幕。[分镜回归](test/watch.test.mjs)
 - [内置分镜导航](src/vendor/storyboard/INDEX.md)：固定上游源码、许可证与来源校验；[更新脚本](scripts/vendor-storyboard.mjs)、[快照回归](test/storyboard-vendor.test.mjs)。
 - [src/storage.mjs](src/storage.mjs)：保留时间与清理。
 - [src/rpc.mjs](src/rpc.mjs)：`/api/dsh-lpipe-bili` 的 status、扫码登录与保留时间 RPC。
