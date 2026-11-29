@@ -7,6 +7,15 @@ const PASSPORT = 'https://passport.bilibili.com'
 const INTERVAL = 2000
 const TTL = 180000
 const terminal = new Set(['success', 'expired', 'cancelled', 'error'])
+
+async function renderQr(url, signal) {
+  if (signal?.aborted) throw new AuthError('登录已取消。')
+  try {
+    return await QRCode.toDataURL(url, { width: 220, margin: 2 })
+  } catch {
+    throw new AuthError('二维码绘制失败。')
+  }
+}
 async function request(fetcher, url, { signal, credentials } = {}) {
   try {
     const response = await fetcher(url, {
@@ -50,7 +59,7 @@ export async function verifyAccount(input, { fetch: fetcher = globalThis.fetch, 
 
 /** One short-lived challenge per plugin instance. No Cookie, key or refresh token reaches the UI. */
 export class QrAuth {
-  constructor({ save, fetch = globalThis.fetch, now = Date.now, render = url => QRCode.toDataURL(url, { width: 220, margin: 2 }) }) {
+  constructor({ save, fetch = globalThis.fetch, now = Date.now, render = renderQr }) {
     this.save = save; this.fetch = fetch; this.now = now; this.render = render
     this.current = null; this.nextStart = 0; this.disposed = false
   }
@@ -80,9 +89,10 @@ export class QrAuth {
       if (![PASSPORT, 'https://account.bilibili.com'].includes(url.origin) || url.username || url.password
         || typeof data?.qrcode_key !== 'string' || !/^[A-Za-z0-9_-]{1,256}$/.test(data.qrcode_key))
         throw new AuthError('二维码响应无效，请稍后重试。')
-      session.key = data.qrcode_key
-      session.image = await this.render(url.href)
+      const image = await this.render(url.href, session.controller.signal)
       this.check(session)
+      session.key = data.qrcode_key
+      session.image = image
       return this.state(session)
     } catch (error) {
       session.status = session.controller.signal.aborted ? 'cancelled' : 'error'
@@ -99,7 +109,7 @@ export class QrAuth {
       return this.state(session)
     }
     if (session.flight) return session.flight
-    if (this.now() < session.nextPoll) return this.state(session)
+    if (!session.key || this.now() < session.nextPoll) return this.state(session)
     session.nextPoll = this.now() + INTERVAL
     session.flight = this.pollOnce(session).finally(() => { session.flight = null })
     return session.flight

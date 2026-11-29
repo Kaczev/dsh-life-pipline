@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { homedir } from 'node:os';
 import { discoverYtdlp } from './vendor/storyboard/lib/ytdlp.js';
 import { DEFAULT_FFMPEG, DEFAULT_FFPROBE } from './vendor/storyboard/lib/probe.js';
-import { integer } from './api.mjs';
+import { videoPart, videoWindow } from './api.mjs';
 const privateBin=name=>join(homedir(),'.dsh','life-bili','tools',process.platform==='win32'?`${name}.exe`:name);
 const ffmpeg=existsSync(privateBin('ffmpeg'))?privateBin('ffmpeg'):DEFAULT_FFMPEG;
 const ffprobe=existsSync(privateBin('ffprobe'))?privateBin('ffprobe'):DEFAULT_FFPROBE;
@@ -20,7 +20,7 @@ export function run(bin,args,{signal,timeoutMs=240000}={}) {
     const timer=setTimeout(()=>stop(Error('视频处理超时')),timeoutMs);
     const cleanup=()=>{clearTimeout(timer);signal?.removeEventListener('abort',abort);};
     child.stdout.on('data',b=>{out=(out+b).slice(-65536);});child.stderr.resume();
-    child.once('error',()=>{cleanup();reject(Error('视频程序无法启动，请用 bili_status 检查依赖'));});
+    child.once('error',()=>{cleanup();reject(Error('视频程序无法启动，请用 bili_account 的 status 检查依赖'));});
     child.once('close',code=>{cleanup();failure?reject(failure):code===0?resolve(out):reject(Error(`视频处理失败（${code}）；请检查工具与 B 站访问状态`));});
     signal?.addEventListener('abort',abort,{once:true});if(signal?.aborted)abort();
   });
@@ -42,9 +42,11 @@ export function storyboard(input,opts,{directory,signal,timeoutMs=240000}={}) {
 }
 export function createWatch({api,login,directory,active,saveImages}) {
   return async function watch(args,signal) {
-    const info=await api.video(args,signal); const part=integer(args.part,1,200); const selected=info.parts.find(p=>p.part===part); if(!selected)throw Error('不存在这个分 P');
-    const from=args.from??0, to=args.to??Math.min(selected.duration,from+180);
-    if(!Number.isFinite(from)||!Number.isFinite(to)||from<0||to<=from||to>selected.duration||to-from>600) throw Error('观看区间需要有效秒数，单次最多十分钟');
+    const part = videoPart(args.video, args.part);
+    const info = await api.video({video:args.video}, signal);
+    const selected = info.parts.find(p=>p.part===part);
+    if (!selected) throw Error('不存在这个分 P');
+    const {from, to} = videoWindow(args, selected.duration, 180);
     const name=`watch-${randomUUID()}`, dir=join(directory,name); active.add(name);
     const cookieFile=join(dir,'cookies.txt');
     try {
@@ -60,7 +62,7 @@ export function createWatch({api,login,directory,active,saveImages}) {
       const output=await storyboard(media,{from,to},{directory:dir,signal});
       if(signal?.aborted)throw Error('观看已取消');
       const images=await saveImages(output.images);
-      return {bvid:info.bvid,title:info.title,part,from,to,status:'storyboard-delivered',note:'这是本次返回的分镜区间，不代表整片看完；字幕另用 bili_subtitles 读取。',manifest:output.manifest,images,nextFrom:to<selected.duration?to:null};
+      return {bvid:info.bvid,title:info.title,part,from,to,status:'storyboard-delivered',note:'这是本次返回的分镜区间，不代表整片看完；字幕另用 bili_video 选择 subtitles 读取。',manifest:output.manifest,images,nextFrom:to<selected.duration?to:null};
     } finally {await unlink(cookieFile).catch(()=>{});active.delete(name);}
   };
 }

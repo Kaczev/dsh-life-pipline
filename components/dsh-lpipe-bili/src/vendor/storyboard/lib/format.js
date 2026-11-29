@@ -225,7 +225,7 @@ export async function formatProbe(info) {
     lines.push(`      video_storyboard({ input, maxFrames: ${estFrames} }) → up to ${estFrames} frames ` +
       `at ~${px.w}×${px.h} for the 1/3 tier, ~${perImage * estSheets} vision tokens.`);
     lines.push('    The tier is decided by cut density, not by you: fast-cutting stretches get 1/8-size ' +
-      'cells (100×56 on a 800-wide canvas), long takes get 1/1. Lower `strategy` to "saver"/"frugal" ' +
+      'cells (100×56 on a 800-wide canvas), long takes get 1/1. Lower `strategy` to `compact`/`skim` ' +
       'only when you accept blurrier cells in exchange for fewer images.');
   } else if (mins < 1) {
     lines.push(`under a minute (${info.duration.toFixed(0)}s): one call is enough.`);
@@ -354,6 +354,8 @@ function formatPlanLine(plan) {
     .map(([k, v]) => (k === '0' ? `free×${v}` : `1/${k}×${v}`)).join(' ');
   const geo = [];
   if (plan.canvas) geo.push(`canvas=${plan.canvas.width}x${plan.canvas.height}`);
+  // 画面自带黑边时画布是照着**内容**算的：不说清楚，模型会以为比例错了
+  if (plan.trimmed) geo.push(`trimmed=${plan.trimmed.to} (bars cut, was ${plan.trimmed.from})`);
   // 报**最小格**：模型实际看到的最糊那一张就是它，报平均会让它高估小格的可读性
   if (plan.cell) geo.push(`cell>=${plan.cell.w}x${plan.cell.h} (${plan.cell.readability}, smallest)`);
   // 画布已裁到内容（图上不会有灰条），这个 fill 是**裁之前**占理想画布的比例
@@ -376,6 +378,41 @@ function formatPlanLine(plan) {
     `integral-marks=${plan.sampleMarks} · meanLufs=${fmt(i.meanLufs)} LUFS · ` +
     `motion=${fmt(i.motion)} · cuts=${fmt(i.cuts)} · ` +
     `cutThreshold=${fmt(i.scanThreshold)} · ${geo.join(' · ')}`;
+}
+
+/**
+ * 覆盖（#93）：**预算和覆盖是两笔账**，只报 token 不报"最长有多久没人看"，
+ * 读的人（尤其是模型）会自动把"便宜"读成"够用"。
+ *
+ * 而清单里 `cell 1 = 00:00.00-00:12.08` 这种区间会被当成"这 12 秒我看过" ——
+ * 实际只有 `frame@00:04.31` 这一瞬。所以这里按**实际发出的帧**算（`t_frame`），
+ * 不按格子算：`frames-merged:29->9` 时格子间距会小于真实采样间距，按格子算会系统性少报。
+ *
+ * 边界要写清楚：largest gap 只界定「有没有人看过」，**不界定「有没有漏掉事件」** ——
+ * 0.3 秒的手可以藏在 1.2 秒的空档里，它不能替代切点密度，两者要一起读。
+ */
+function formatCoverageLine(cells, window) {
+  if (!Array.isArray(cells) || cells.length === 0) return null;
+  const from = Number(window?.from ?? 0);
+  const to = Number(window?.to ?? 0);
+  if (!(to > from)) return null;
+  const marks = cells
+    .map((c) => (Number.isFinite(c.t_frame) ? c.t_frame : Number(c.t_start)))
+    .filter((t) => Number.isFinite(t))
+    .sort((a, b) => a - b);
+  if (marks.length === 0) return null;
+  // 两端也算"没人看的时段"：片头到第一帧、最后一帧到片尾
+  const edges = [from, ...marks, to];
+  let gap = 0;
+  let at = from;
+  for (let k = 1; k < edges.length; k += 1) {
+    const d = edges[k] - edges[k - 1];
+    if (d > gap) { gap = d; at = edges[k - 1]; }
+  }
+  // 只报实际值，不写 "≤"：撞上限就照实写（#89 的 longest 也是这个口径）
+  return `coverage: ${marks.length} frames over ${(to - from).toFixed(1)}s · ` +
+    `largest gap ${gap.toFixed(1)}s at ${tc(at)}–${tc(at + gap)} ` +
+    '(no frame inside that gap — it does not mean nothing happened there)';
 }
 
 /**
@@ -450,6 +487,10 @@ export function formatPlanPreview(result) {
       `frames="${plan.produced}" image="none (dry run)" ` +
       'note="scan + layout only: no image, no frame decoded, no transcript" />',
     `canvas ${canvas.width}x${canvas.height} · ${plan.produced} frames for this window` +
+      `${plan.trimmed
+        ? ` · bars trimmed ${plan.trimmed.from} → ${plan.trimmed.to} (${plan.trimmed.padX}% left-right / `
+          + `${plan.trimmed.padY}% top-bottom were black)`
+        : ''}` +
       `${result.cached ? ' · scan reused from cache (0 s)' : ''}`,
     `strategy preview — one image at this canvas ≈ ${imageTokens(canvas.width, canvas.height)} vision tokens ` +
       '(42px token grid); the text index is billed ON TOP of that:',
@@ -644,6 +685,10 @@ export function formatManifest(result, {
   }
   const planLine = formatPlanLine(result.plan);
   if (planLine) lines.push(planLine);
+  // 覆盖行紧跟 plan：预算（token）和覆盖（多大一段没人看）必须并排出现，
+  // 否则"便宜"会被读成"够用"（#93）。
+  const coverageLine = formatCoverageLine(picked, result.window);
+  if (coverageLine) lines.push(coverageLine);
   // 预算落进地板档（<544²）时必须说明：画得更小一分钱不省，只会更糊。
   if (result.plan?.budgetRaisedFrom) {
     const used = result.plan.budget;
@@ -716,6 +761,28 @@ export function formatManifest(result, {
   // 格子小到看不清时**主动说**，并给三条可执行的改法（旧版对"看不清"完全沉默）
   const advice = readabilityAdvice(result.plan);
   if (advice) lines.push(advice);
+  /**
+   * **静态长镜头：密度是按时间兜底的，不是数出来的**（issue #87）。
+   *
+   * 不说这一句，模型会以为"这段只有 N 个镜头"，于是照着 N 个格子讲 —— 而 PPT / 课件
+   * 这种片子一格里翻过好几页，中间的内容它根本没见过。说清楚之后它至少知道
+   * "要看细节得 `video_zoom`，或者 `from`+`segment` 分段扫"。
+   */
+  if (result.plan?.staticLongshot) {
+    const { frames, maxSec } = result.plan.staticLongshot;
+    // 报**实际最长那一格**，不是目标值：撞了帧数封顶时会有比 maxSec 更长的格子
+    // （issue #89 实测 39.6 秒），写死 "≤30s each" 等于让下游照着对不上账。
+    const longest = all.reduce(
+      (m, c) => Math.max(m, (Number(c.t_end) || 0) - (Number(c.t_start) || 0)), 0,
+    );
+    const shape = longest > maxSec + 0.05
+      ? `longest ${Math.round(longest)}s — ${maxSec}s each does not fit inside ${frames} frames`
+      : `≤${maxSec}s each`;
+    lines.push(`density: static-longshot fallback — this window has ≤1 hard cut, so frame placement `
+      + `cannot come from shot changes. Split by time instead (${frames} frames, ${shape}).`);
+    lines.push('  → 这类片子（PPT / 课件 / 单机位讲座）翻页不产生切点，一格里可能翻过好几页。'
+      + '要看清某一页：`video_zoom` 带上那一格的 from/to；要逐页扫：`from` + `segment` 分段调。');
+  }
   // 成本只报两件事：图数×token、ASR 秒数。CPU 秒数对模型没有决策价值。
   {
     const cost = [];
@@ -777,9 +844,17 @@ export function formatManifest(result, {
   }
   // 这一句专治"把格的起点当画面时刻"：标题板常常出现在格的中后段，
   // 不给 frame@ 的话，模型会以为格首就是标题板，整段判断提前几十秒。
-  if (plan.pick === 'sharp' && picked.some((c) => Number.isFinite(c.t_frame))) {
-    lines.push('frame@ = the exact moment the cell\'s picture was taken (sharpest of 3 candidates), ' +
-      'which is NOT the cell start — a title card showing at frame@ belongs to a cell that begins earlier.');
+  //
+  // #93 的更正：`frame@` 只在 **pick !== 'mid'** 时打，而 **默认就是 mid**（`board.js`：
+  // `pick: args.pick ?? 'mid'`）—— 所以默认配置下一格 `frame@` 都没有，模型照样会把格首
+  // 当成画面时刻。这条误读在默认路径上更常见，必须单独说一句。
+  if (plan.pick !== 'mid' && picked.some((c) => Number.isFinite(c.t_frame))) {
+    lines.push('frame@ = the exact moment the cell\'s picture was taken ('
+      + (plan.pick === 'thumb' ? 'histogram-closest frame' : 'sharpest of 3 candidates')
+      + '), which is NOT the cell start — a title card showing at frame@ belongs to a cell that begins earlier.');
+  } else if (plan.pick === 'mid' && picked.length > 0) {
+    lines.push('frame = the cell midpoint (pick:"mid", the default) — each picture is taken halfway '
+      + 'through its cell\'s span, not at the cell start. A title card can sit later in the same cell.');
   }
   if (picked.some((c) => c.broken)) {
     lines.push('a [m:ss.s] marker inside a cell means the speech breaks there: that cell covers two ' +
@@ -789,10 +864,17 @@ export function formatManifest(result, {
   // 不说的话，它会把"这格字看不清"归因成视频本身糊，而不是"扫描用的是低清版、细看要 zoom"。
   if (result.source) {
     const s = result.source;
-    lines.push(`source: ${s.url} (auth=${s.auth}${s.cached ? ', cached' : ''}); ` +
+    lines.push(`source: ${s.url} (auth=${s.auth ?? 'unknown'}${s.cached ? ', cached' : ''}); ` +
       `scanned at ${s.scanActual ?? s.scanHeight}p` +
       (s.maxAvailable ? `, source max ${s.maxAvailable}p` : '') +
       (s.zoomTarget ? `; video_zoom reads ${s.zoomTarget}p from the original stream` : '') + '.');
+    // yt-dlp 退出码非 0、但产物可用（#91）：必须说出来 —— 否则用户以为一次就成功了，
+    // 换台机器又撞同一个错，还以为是"网络不好"。
+    if (s.downloadWarning) {
+      lines.push(`warning: yt-dlp exited non-zero, but the downloaded file is usable ` +
+        `(${s.downloadWarning}). Check the yt-dlp config file (~/yt-dlp.conf) for options ` +
+        'like --embed-subs that fail during post-processing.');
+    }
     if (Array.isArray(s.degraded) && s.degraded.length > 0) {
       const cap = s.maxAvailable ? `${s.maxAvailable}p` : 'a lower tier';
       lines.push(`source limit: this video tops out at ${cap} (${s.degraded.join(', ')}) — ` +
@@ -809,7 +891,7 @@ export function formatManifest(result, {
         ? 'subtitles and the paid stream are'
         : gates.includes('subtitle') ? 'subtitles are' : 'the stream is';
       lines.push(`!! NEEDS LOGIN — this site hides ${what} from anonymous requests ` +
-        `(auth=${s.auth}). Do NOT guess the dialogue from burned-in text or scenes.`);
+        `(auth=${s.auth ?? 'unknown'}). Do NOT guess the dialogue from burned-in text or scenes.`);
       lines.push('   Ask the user for cookies before trusting any transcript: export cookies.txt from the ' +
         'browser and point "cookies" in ~/.dsh/video.json at it (README, "needs a signed-in video"). ' +
         'If the user cannot provide one, say so explicitly rather than presenting a partial transcript ' +
@@ -861,7 +943,7 @@ export function formatManifest(result, {
   if (result.plan?.bursts?.length) {
     const top = [...result.plan.bursts].sort((a, b) => (b.shots ?? 0) - (a.shots ?? 0)).slice(0, 3);
     lines.push(`fast cuts: ${top.map((b) => `${tc(b.from)}-${tc(b.to)} (${b.shots} shots)`).join(', ')}` +
-      ' — video_zoom({ from, to, cells: 6, minGap: 0.4 }) splits these into single shots.');
+      ' — video_zoom({ from, to, maxFrames: 6, scanGap: 0.4 }) splits these into single shots.');
   }
 
   // 切点不多时直接列出精确时间：条带只能读个 ±2~4 秒的大概，而这一行是 0.01 秒的准确值。
@@ -922,6 +1004,25 @@ export function formatManifest(result, {
   const sharedByCell = new Map();
   for (const g of shared) for (const i of g.cells) sharedByCell.set(i, g.id);
 
+  /**
+   * **重复但不够本抽 legend 的那几组**（issue #89 第 3 条）：后出现的那格写
+   * `→ same as cell 4`，不再把同一句话重印一遍。
+   *
+   * 抽 legend 的成本是表头一行（~24）+ 每格一个 `→ L1`；一句 30 字的台词只落在
+   * 两格时这笔账算不过来（净亏），于是以前两格各印一次 —— 用户看到的是"同一句
+   * 话占了两遍 token"。指针不用表头，19 个字就够，所以短句重复也有得赚。
+   * 阈值取 24 字：更短的句子指针反而更长。
+   */
+  const DUP_MIN_CHARS = 24;
+  const dupOf = new Map();
+  for (const [key, cells2] of groups) {
+    if (cells2.length < 2 || key.length < DUP_MIN_CHARS) continue;
+    if (sharedByCell.has(cells2[0])) continue;            // 已经进 legend 了
+    const first = Math.min(...cells2);
+    if (first < lo || first > hi) continue;               // 首现在别的分页里，指针指不到
+    for (const i of cells2) if (i !== first) dupOf.set(i, first);
+  }
+
   // ---- 压缩 ②：整窗同一档位时，别在每个格子上重复同一个 k=
   const tierSet = new Set(picked.map((c) => c.tier).filter((t) => Number.isFinite(t)));
   const uniformTier = picked.length > 1 && tierSet.size === 1 ? [...tierSet][0] : null;
@@ -962,7 +1063,9 @@ export function formatManifest(result, {
     const head = `cell ${c.i}${where} = ${tc(c.t_start)}-${tc(c.t_end)}` +
       (showFrame ? ` frame@${tc(c.t_frame)}` : '') +
       (c.cuts ? `  cuts ${c.cuts}` : '') + tierTag + markTag;
-    const body = ref ? `${head}  → ${ref}` : (text ? `${head}\n    ${text}` : head);
+    const body = ref ? `${head}  → ${ref}`
+      : (dupOf.has(c.i) ? `${head}  → same as cell ${dupOf.get(c.i)}`
+        : (text ? `${head}\n    ${text}` : head));
     if (used + body.length + 1 > maxChars) { stoppedAt = c.i - 1; break; }
     lines.push(body);
     used += body.length + 1;
@@ -1039,8 +1142,26 @@ export function formatManifest(result, {
       : '  → 告诉用户：yt-dlp 装了但这次执行失败了（常见是子进程写不进临时目录、或 cookie 文件读不了）。'
         + '先看上面 detail 里的原文；临时可以让它用本地文件跑，或先把 ASR 配上。');
   }
-  if (result.transcript?.source === 'no-key') {
-    lines.push(`transcript: NOT attempted — this ASR backend needs a key and none is configured, so ` +
+  /**
+   * **站点字幕被拒**（issue #99）：B 站的 AI 字幕轨有竞态，会返回**别的视频**的字幕。
+   * 采用前用时长验过，判为不属于本片的一律不采用。
+   *
+   * 这一档必须自己说话。它和"没字幕""ASR 坏了""没配 key"全都不同：其余几种让人去
+   * 修自己的环境，这一种是**站点给了错数据**，装什么都解决不了，只能换一路拿字。
+   */
+  if (result.transcript?.siteSubtitleRejected) {
+    lines.push(`transcript: ${result.transcript.siteSubtitleRejected} — REFUSED, not used.`);
+    if (result.transcript.source === 'subtitle-mismatch') {
+      lines.push('  → 告诉用户：B 站这次给的字幕轨是**别的视频**的（站点侧的竞态，不是他能修的东西），'
+        + '已经拒绝采用，所以这一段没有台词。**这不等于片子没有对白** —— '
+        + '要看画面上烧死的字幕可以用 `video_subtitles`，或给 ASR 配一个本地服务。'
+        + '不要拿别处的台词硬凑，也不要说"这片子没人说话"。');
+    } else {
+      lines.push(`  → 下面的台词来自 ${result.transcript.source === 'subtitle' ? '内嵌字幕轨' : 'ASR'}，`
+        + '不是站点那份；讲这条片子时以这里为准。');
+    }
+  }
+  if (result.transcript?.source === 'no-key') {    lines.push(`transcript: NOT attempted — this ASR backend needs a key and none is configured, so ` +
       'nothing was listened to. This is neither "no dialogue" nor a subtitle-track failure. Set the key ' +
       '(docs/SETUP.zh.md), point baseUrl at a local service (no key needed), or pass transcriptFile / use ' +
       'a video with an embedded subtitle track.');
@@ -1097,7 +1218,12 @@ export function formatManifest(result, {
   // 追问时不必重新出图 —— 这张图就在上下文里，按格号引用即可（每省一次就是一张图的钱）。
   // 两行共约 100 字符，换掉一次重读（一张图的钱）—— 只要追问一次就赚回来。
   lines.push('sheet already in context: cite cells by number; video_zoom only for a narrower window.');
-  lines.push('per-cell times for verification: <name>.evidence.json');
+  // 证据文件**只在真落盘时**才提（CLI / `saveStoryboards`）。插件走附件服务、不写盘，
+  // 以前这句是写死的 —— 模型照着去 temp 目录找，翻遍也找不到（issue #89）。
+  if (result.evidencePath) {
+    const name = String(result.evidencePath).split(/[\\/]/).pop();
+    lines.push(`per-cell times for verification: ${name}`);
+  }
   return lines.join('\n');
 }
 

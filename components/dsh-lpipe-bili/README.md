@@ -4,7 +4,7 @@
 
 ## 中文
 
-让 DeepSeek Harness 的 LP 主对话浏览 B 站推荐、搜索视频、查看 UP 主投稿和评论，并读取字幕或观看指定区间的视频分镜。站内操作只读，不发评论、私信，不点赞或投币。
+让 DeepSeek Harness 的 LP 主对话浏览 B 站推荐、搜索视频、查看 UP 主投稿和评论，并读取字幕、查看视频分镜、缩略图索引和弹幕。站内操作只读，不发评论、私信，不点赞或投币。
 
 ### 安装与登录
 
@@ -16,11 +16,15 @@
 
 观看分镜还需要另外安装 ffmpeg、ffprobe 和 yt-dlp，并让程序能够被系统找到。npm 包不包含这些外部程序。能搜索和浏览，不代表分镜环境也已经准备好。
 
-### 字幕与观看
+### 浏览与观看
 
-视频观看默认读取开头 3 分钟的分镜，单次最多 10 分钟，可以指定其他时间区间。分镜是按时间排列的画面，下载完成不代表模型看过整部视频，也不能把音量分析当作听懂了声音。
+- `bili_browse` 可以看首页推荐、搜索关键词、查看 UP 主最新投稿或找相关视频。
+- `bili_video` 默认返回视频详情和分 P，也可以读评论、字幕、分镜、缩略图索引或弹幕。分 P 默认取链接中的 `p`，没有则取第 1 P。
+- `bili_account` 可以检查登录状态和分镜环境，也可以开始、轮询或取消扫码登录。
 
-字幕每次最多读取 10 分钟、300 条。视频没有字幕时会明确告知，不会自动启用付费转写。账号权限、平台风控、视频可访问性和外部程序故障都可能影响结果。
+分镜默认取起点后的 3 分钟，单次最多 10 分钟。缩略图索引使用站点已有的图和时间戳，适合定位画面。多 P 可以请求 `all`，达到单次上限时，将返回的下一 P 链接和 `all` 一起传入即可继续。弹幕摘要来自站点接口的样本，仅供了解观众在什么时间说了什么。
+
+字幕每次最多读取 10 分钟、300 条。站点没有可用字幕，或字幕时长明显超过当前分 P 时，会返回原因。字幕工具仅读取站点字幕。账号权限、平台风控、视频可访问性和外部程序故障都可能影响结果。
 
 ### 数据与常见问题
 
@@ -32,11 +36,11 @@
 
 ### 致谢与许可
 
-感谢 dsh-video-storyboard、dsh-bili-subagent、dsh-bili-whale 的作者与贡献者。分镜内置 [dsh-video-storyboard](https://github.com/SAOS-3624/dsh-video-storyboard) `0.7.1` 的源码；扫码与部分接口适配参考 [dsh-bili-whale](https://github.com/Alterssss/dsh-bili-whale)。来源及 Apache-2.0 / MIT 声明见 [第三方声明](https://github.com/Kaczev/dsh-life-pipline/blob/main/components/dsh-lpipe-bili/THIRD-PARTY-NOTICES.md)。本包采用 AGPL-3.0-or-later，上游版权与许可随包保留。
+感谢 dsh-video-storyboard、dsh-bili-subagent、dsh-bili-whale 的作者与贡献者。分镜内置 [dsh-video-storyboard](https://github.com/SAOS-3624/dsh-video-storyboard) `0.8.1` 的源码；扫码与部分接口适配参考 [dsh-bili-whale](https://github.com/Alterssss/dsh-bili-whale)。来源及 Apache-2.0 / MIT 声明见 [第三方声明](https://github.com/Kaczev/dsh-life-pipline/blob/main/components/dsh-lpipe-bili/THIRD-PARTY-NOTICES.md)。本包采用 AGPL-3.0-or-later，上游版权与许可随包保留。
 
 ## English
 
-Let the LP main conversation in DeepSeek Harness browse Bilibili recommendations, search videos, read uploader pages and comments, fetch subtitles and view storyboards for a selected interval. Site operations are read-only: no posting, private messages, likes or coins.
+Let the LP main conversation in DeepSeek Harness browse Bilibili recommendations, search videos, read uploader pages and comments, fetch subtitles, view storyboards and site thumbnail indexes, and read sampled danmaku. Site operations are read-only: no posting, private messages, likes or coins.
 
 ### Install and sign in
 
@@ -46,11 +50,15 @@ Bind the LP main conversation in **Settings → Lpipe settings**, scan the Bilib
 
 Storyboards additionally require discoverable ffmpeg, ffprobe and yt-dlp executables. These programs are not bundled in the npm package. Successful browsing alone does not confirm that storyboard prerequisites are ready.
 
-### Subtitles and viewing
+### Browse and watch
 
-Viewing defaults to the first 3 minutes and supports up to 10 minutes at a time, with other intervals available. Storyboards contain time-ordered frames; downloading a video does not mean the model watched the whole thing, and audio-level analysis does not establish speech comprehension.
+- `bili_browse` finds homepage recommendations, keyword matches, an uploader's latest videos, or related videos.
+- `bili_video` defaults to video details and parts. It also reads comments, subtitles, storyboards, thumbnail indexes, and danmaku. The part defaults to the URL's `p` value or 1.
+- `bili_account` shows login and storyboard readiness and lets you begin, poll, or cancel a QR sign-in.
 
-Subtitles are limited to 10 minutes and 300 entries per request. Missing subtitles are reported without automatically using paid transcription. Account access, platform restrictions, video availability and external-program failures can affect results.
+Storyboards sample the first 3 minutes after the selected start by default, with a 10-minute maximum per call. Thumbnail indexes use the site's images and timestamps to help locate frames. Request `all` for every part. If the call reaches its delivery limit, pass the returned link with `all` to continue from the next part. Danmaku summarizes a site sample of timed viewer messages.
+
+Subtitles are limited to 10 minutes and 300 entries per request. The subtitle tool reports when the site captions are missing or when their duration clearly exceeds the selected part. It reads site captions only. Account access, platform restrictions, video availability and external-program failures can affect results.
 
 ### Data and troubleshooting
 
@@ -60,4 +68,4 @@ A QR code or scan alone does not confirm login. If recommendations fail, check a
 
 ### Credits and license
 
-Thanks to dsh-video-storyboard, dsh-bili-subagent and dsh-bili-whale. Storyboard source comes from dsh-video-storyboard `0.7.1`; QR login and some adaptations reference dsh-bili-whale. See the linked third-party notices for provenance and Apache-2.0 / MIT terms. This package uses AGPL-3.0-or-later and includes upstream copyright and license notices.
+Thanks to dsh-video-storyboard, dsh-bili-subagent and dsh-bili-whale. Storyboard source comes from dsh-video-storyboard `0.8.1`; QR login and some adaptations reference dsh-bili-whale. See the linked third-party notices for provenance and Apache-2.0 / MIT terms. This package uses AGPL-3.0-or-later and includes upstream copyright and license notices.

@@ -5,6 +5,7 @@ import { createLogin } from './login.mjs';
 import { homeDirectory, retentionDays, cleanupDownloads } from './storage.mjs';
 import { createWatch, prerequisites } from './watch.mjs';
 import { createTools } from './tools.mjs';
+import { createSiteMedia } from './site-media.mjs';
 import { registerRpc } from './rpc.mjs';
 export const name='dsh-lpipe-bili';
 export const inject=['tools','credentials','attachments','connection','configEditor'];
@@ -31,6 +32,9 @@ export function apply(ctx,config={}) {
   const status=async()=>{const state=await login.status();const {image,...safeLogin}=state.login;return {...state,login:safeLogin,prerequisites:await prerequisites(),downloadRetentionDays:retentionDays(config)};};
   ctx.effect(()=>registerRpc(ctx,{login,status,getRetention:()=>retentionDays(config),setRetention:async value=>{const days=retentionDays({downloadRetentionDays:value});await ctx.configEditor.edit(ctx.fiber.entry,current=>({...current,downloadRetentionDays:days}));return {downloadRetentionDays:days};}}));
   const watch=createWatch({api,login,directory,active,saveImages});
-  for(const tool of createTools({api,login,status,saveQr,watch:(args,signal)=>watch(args,AbortSignal.any([controller.signal,...(signal?[signal]:[])]))}))ctx.effect(()=>registerMainTool(ctx,tool));
+  const site = createSiteMedia({api, saveImages:items=>ctx.attachments.saveImages(items)});
+  for (const tool of createTools({api, login, status, saveQr, watch, site, signal:controller.signal})) {
+    ctx.effect(()=>registerMainTool(ctx,tool));
+  }
   ctx.effect(()=>{const cleanup=()=>cleanupDownloads(directory,retentionDays(config),active).catch(()=>{});void cleanup();const timer=setInterval(cleanup,3600000);timer.unref?.();return ()=>{clearInterval(timer);controller.abort();login.auth.dispose();};});
 }

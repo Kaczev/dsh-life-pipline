@@ -11,6 +11,20 @@
  *
  * 换回像素时：格子是正方形 → 直接乘 width/height 就变成 width:height 的矩形。
  * 所以**源画面比例 = 画布比例**时格子不变形；要别的比例就换 width/height 即可。
+ *
+ * ## 为什么竖屏也一样成立（#91 实测）
+ *
+ * 排布全程在**归一化方形**里做，画布比例只在最后一步 `toRects` 乘进去：格子是方形的、
+ * 整个方形容器被拉伸成 width:height —— 所有格子被同一个线性变换作用，比例守恒。
+ * 所以任意画布比例下：格子的像素比例恒 = 画布比例（= 源画面比例，不变形），
+ * 占用率与箱数只由档位序列决定。64 秒 8 帧、档位 1/2×8 的合成素材实测：
+ *
+ *   16:9 → 798×443，1 张，占用 97.4%，最小格 399×222
+ *   9:16 → 420×738，1 张，占用 97.4%，最小格 210×369   ← 只看比例互换
+ *
+ * 反过来说，**非方形网格在这里不可能**：m 列 × n 行排 9:16 的格子，只有 m=n 时
+ * 格子才是 9:16（否则得裁画面）。所以"行流式 + 方形格子"不是偷懒，是唯一不变的解。
+ * 真正跟比例有关的是**画布尺寸**（计费网格怎么落），那在 `tiers.fitCanvas` 里。
  */
 
 /** 允许"升"的档位（1 和 1/2 一律不许升：它们已经是"满格"了）。 */
@@ -50,24 +64,55 @@ export function bounds(k, grow = DEFAULT_GROW) {
 /**
  * 一行（连续若干格）的候选方案。
  * @param {number[]} tiers 这一行各格的档位
+ * @param {number[]} grow 允许升档的档位
+ * @param {number} stretch 逐格拉伸系数（只在 `cropX/cropY` 允许的范围内才生效）
+ * @param {boolean} fillRows 不填满剩余宽度
+ * @param {{cropX:number, cropY:number}} crop 允许的**裁切**预算（占单格的比例）
  * @returns {Array<{c:number, A:number, s:number[]}>} c=行高(UNIT)，A=行内面积，s=各格边长
  */
 const ROW_CACHE = new Map();
 const ROW_CACHE_MAX = 20000;
 
-export function rowOptions(tiers, grow = DEFAULT_GROW, stretch = DEFAULT_STRETCH, fillRows = true) {
+export function rowOptions(tiers, grow = DEFAULT_GROW, stretch = DEFAULT_STRETCH, fillRows = true,
+  crop = DEFAULT_CROP) {
+  // **先把 stretch 夹进裁切预算**，再进缓存键：同一个 stretch 配不同预算不是同一份候选。
+  // （这套映射和 see-now 的 pack.js 完全一致 —— 两个包各有一份实现，语义必须一字不差。）
+  const st = effectiveStretch(stretch, crop);
   // **键必须覆盖所有影响结果的参数**（#64）：以前只编码 "stretch > 0.15" 这个布尔，
   // `grow` 完全没编 —— 于是「允许升档」和「不允许升档」两次调用会命中同一份候选，
   // 拿到别的情况下算出来的行高（flat 行高直接依赖精确的 stretch 值）。
   // 顺带：原来的数值键是 `key = key * 9 + tiers[i]` 累乘，60 档时早就越过
   // Number 的安全整数范围了，碰撞是迟早的事。改成字符串键，正确性优先。
-  const key = `${tiers.join(',')}|${grow.join(',')}|${stretch}|${fillRows ? 1 : 0}`;
+  const key = `${tiers.join(',')}|${grow.join(',')}|${st}|${fillRows ? 1 : 0}`;
   const hit = ROW_CACHE.get(key);
   if (hit !== undefined) return hit;
-  const val = rowOptionsRaw(tiers, grow, stretch, fillRows);
+  const val = rowOptionsRaw(tiers, grow, st, fillRows);
   if (ROW_CACHE.size > ROW_CACHE_MAX) ROW_CACHE.clear();
   ROW_CACHE.set(key, val);
   return val;
+}
+
+/** 默认：一格都不许裁。拉伸想生效，必须由调用方给出"能裁多少"的预算。 */
+export const DEFAULT_CROP = Object.freeze({ cropX: 0, cropY: 0 });
+
+/**
+ * 裁切预算 → 允许的拉伸系数。
+ *
+ * 一格被拉高 `s` 倍，cover 就裁掉 `1 − 1/(1+s)`。所以"最多裁 c"⇔"最多拉 c/(1−c)"：
+ * 0.1 → 0.111，0.3 → 0.429。**预算 0 时结果恒为 0**，这就是默认的"一格不裁"。
+ *
+ * 为什么用"换算"而不是"先生成再丢弃超预算的行"：丢弃会让整行作废（连它没超预算的
+ * 布局一起没了），于是同样的档位序列在 0.1 预算下反而只能装 7 帧、比不裁（9 帧）还差。
+ * 换成先把 stretch 夹小，行还在、只是拉得少 —— 单调、可解释。
+ */
+export function stretchForCrop(crop) {
+  const c = Math.max(0, Math.min(0.9, Math.max(Number(crop?.cropX) || 0, Number(crop?.cropY) || 0)));
+  return c / (1 - c);
+}
+
+/** **crop 是硬上限**：不管调用方传多大的 stretch，实际拉伸都不许超过预算。 */
+export function effectiveStretch(stretch, crop = DEFAULT_CROP) {
+  return Math.max(0, Math.min(Number(stretch) || 0, stretchForCrop(crop)));
 }
 
 function rowOptionsRaw(tiers, grow, stretch, fillRows = true) {
@@ -126,12 +171,13 @@ function rowOptionsRaw(tiers, grow, stretch, fillRows = true) {
 }
 
 /** 预计算：ropt[i][ln-1] = seq[i..i+ln) 这一行的候选。DP 内层只查表。 */
-export function precompute(tiers, grow = DEFAULT_GROW, stretch = DEFAULT_STRETCH, fillRows = true) {
+export function precompute(tiers, grow = DEFAULT_GROW, stretch = DEFAULT_STRETCH, fillRows = true,
+  crop = DEFAULT_CROP) {
   const n = tiers.length;
   const ropt = Array.from({ length: n }, () => []);
   for (let i = 0; i < n; i += 1) {
     for (let ln = 1; ln <= 8 && i + ln <= n; ln += 1) {
-      const opts = rowOptions(tiers.slice(i, i + ln), grow, stretch, fillRows);
+      const opts = rowOptions(tiers.slice(i, i + ln), grow, stretch, fillRows, crop);
       if (!opts.length) break;                 // 更长只会更宽
       ropt[i].push(opts);
     }
@@ -154,10 +200,13 @@ export function precompute(tiers, grow = DEFAULT_GROW, stretch = DEFAULT_STRETCH
  */
 export function solve(tiers, {
   grow = DEFAULT_GROW, mu = 1, stretch = DEFAULT_STRETCH, binCost = 1.02, fillRows = true,
+  crop = DEFAULT_CROP,
 } = {}) {
   const n = tiers.length;
   if (!n) return { bins: 0, fill: 0, cells: [], area: 0 };
-  const ropt = precompute(tiers, grow, stretch, fillRows);
+  // **重建几何和生成候选用同一个 stretch**：只夹一半会造出"DP 以为裁 10%、实际裁 30%"的图。
+  const st = effectiveStretch(stretch, crop);
+  const ropt = precompute(tiers, grow, st, fillRows, crop);
   const CAP = UNIT;                     // 方形容器：行高总和 <= 1
   const BIN = UNIT * UNIT;              // 每箱面积
   const CLOSE = BIN * binCost;          // 封箱的真实代价
@@ -229,7 +278,7 @@ export function solve(tiers, {
       // 够不到行高的部分才留空。以前只有"整行 flat / 整行不拉"两档，宽度比超过
       // (1+τ)/(1−τ) 的行一点空隙都收不回来 —— 混合档位里那种行才是空隙的大头。
       // 这是**纯后处理**：不改行划分、不改箱数，只把已有的空白填上。
-      const hh = flat ? rowH : Math.min(rowH, sv * (1 + stretch));
+      const hh = flat ? rowH : Math.min(rowH, sv * (1 + st));
       cells.push({
         x: x / UNIT,
         y: binH,

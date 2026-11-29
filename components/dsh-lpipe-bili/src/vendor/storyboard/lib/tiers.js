@@ -20,6 +20,27 @@
  *
  * 两者差一个 fps 常数，而 docs 里的数值是按帧给的。换 60fps 素材时用"刀/秒"会把
  * 判据整体平移一倍，所以这里严格按帧算，只在注释里换算成人话。
+ *
+ * ⚠️ **但"严格按帧算"的代价是：表只在 30fps 素材上是对的。**
+ *
+ * 窗宽是 `INTEGRAL_FRAMES = 100`（帧），切点时刻是秒 —— 于是：
+ *
+ * | 素材帧率 | 窗覆盖的秒数 | 每秒一刀时算出的概率 | 判成几档 |
+ * |---|---|---|---|
+ * | 24fps | 4.17 秒 | 高 | 5 档 |
+ * | 30fps | 3.33 秒 | 中（标定基准） | 4 档 |
+ * | 60fps | **1.67 秒** | **只有一半** | **2 档** |
+ * | 120fps | 0.83 秒 | 四分之一 | 2 档 |
+ *
+ * 也就是**同样一段画面，60fps 素材会被判成两档（格子面积是 30fps 的 4 倍）**，
+ * 一页只放得下 4 帧，"镜头越密格子越小"这件事在高帧率素材上直接失效。
+ * 60fps 在游戏录屏、运动视频、手机高帧率拍摄里很常见。
+ *
+ * 所以加了 `timeNormalize`（默认开）：把窗宽、平滑窗、阈值三样一起按
+ * `fps / 30` 折算，**30fps 时三个系数都是 1，行为逐位不变**；非 30fps 素材
+ * 会被拉回"30fps 标定"的含义上。实测 24 / 60 / 120fps 归一化后与 30fps 完全一致。
+ *
+ * 想回到老口径（不同帧率判不同档）就传 `timeNormalize: false`。
  */
 
 /** 7 道阈值 → 8 个档位（每帧的切点概率，照抄 docx）。 */
@@ -66,6 +87,14 @@ export const HYSTERESIS = 0.05;
 export const INTEGRAL_FRAMES = 100;
 /** 密度曲线的平滑窗（帧）。docx 的 movmean 窗口 50。 */
 export const SMOOTH_FRAMES = 50;
+
+/**
+ * 阈值表是按**这个帧率**标定的（docx 那句"0.0085 ≈ 3.3 秒一刀"就是 30fps 下算的）。
+ * `timeNormalize` 用它当基准做折算 —— 换基准等于换掉整套标定，别动。
+ *
+ * 积分阈值标定在同一条基准上，`INTEGRAL_BASE_FPS` 直接引用这个值（#90 nit）。
+ */
+export const BASE_FPS = 30;
 
 export const TIER_MIN = 1;
 export const TIER_MAX = 8;
@@ -187,7 +216,7 @@ export function headerHeight(width) {
 }
 
 /**
- * 把格子区高度压回"格子区 + 页眉 = 42 的整数倍"，**只在溢出量 <= 8px 时生效**。
+ * 把格子区高度压回"格子区 + 页眉 = 42 的整数倍"，**只在溢出量 <= 高度 1.8% 时生效**。
  *
  * 出图时顶上会叠一条 `headerHeight` 的抬头，真正的 PNG 高度是两者之和。
  * 不把抬头算进来就会卡在行边界上多收一整行 token：
@@ -195,12 +224,25 @@ export function headerHeight(width) {
  *   449 + 19 = 468 → 12 行 → 242 token
  *   443 + 19 = 462 → 11 行 → 222 token   ← 格子区只矮 1.3%
  *
- * 压太多（差 30px 也去压）是拿面积换 token —— 两者近似线性，不划算。所以设 8px 的闸。
+ * 压太多（差 30px 也去压）是拿面积换 token —— 两者近似线性，不划算。所以设一道闸。
+ *
+ * ## 闸门是**相对**的，不是写死的 8px（#91）
+ *
+ * 8px 这个数是在 443px 高的横屏画布上标出来的（1.8%）。写死成绝对值就对竖屏失效：
+ * 9:16 的画布高 747，含页眉 765，溢出 9px > 8 → 不压，于是白付一整行：
+ *
+ *   420×747 + 18 = 765 → 19 行 → 211 token
+ *   420×738 + 18 = 756 → 18 行 → 200 token   ← 格子区只矮 1.2%，便宜 5.2%
+ *
+ * 横屏是**宽**在长边上（宽已对齐 42），竖屏是**高**在长边上，所以这条闸门只影响竖屏 ——
+ * 也就是说以前这套画布尺寸只对横屏调过。改成按高度取 1.8%：443px 上仍是 8px（不变），
+ * 747px 上给到 13px，竖屏才不会白付一行。
  */
 function snapHeightToHeader(height, width) {
   const hh = headerHeight(width);
   const over = (height + hh) % IMAGE_CELL;
-  if (over <= 0 || over > 8) return height;
+  const gate = Math.max(8, Math.round((Number(height) || 0) * 0.018));
+  if (over <= 0 || over > gate) return height;
   const next = height - over;
   if (next < 36) return height;
   // **只在真降价时才压**：地板区（<544²）压多少都是同一个价，白掉像素反而是亏。
@@ -280,6 +322,7 @@ export function levelCurve({
   hysteresis = HYSTERESIS,
   integralFrames = INTEGRAL_FRAMES,
   smoothFrames = SMOOTH_FRAMES,
+  timeNormalize = true,
 } = {}) {
   if (!(duration > 0)) throw new RangeError(`duration must be > 0, got ${duration}`);
   const rate = Number(fps) > 0 ? Number(fps) : 30;
@@ -294,8 +337,20 @@ export function levelCurve({
   const cum = new Float64Array(n + 1);
   for (let i = 0; i < n; i += 1) cum[i + 1] = cum[i] + bin[i];
 
+  /**
+   * 帧率归一化：窗宽和阈值一起按 `rate / BASE_FPS` 折算。
+   *
+   * - 窗**帧数** × K（帧多了，但覆盖的秒数不变）
+   * - 阈值 ÷ K（同样的"刀/秒"，在更宽的窗里就是更小的概率）
+   *
+   * 30fps 时 K = 1，两个式子都是恒等 —— 现有行为逐位不变。
+   */
+  const K = timeNormalize ? rate / BASE_FPS : 1;
+  const th = timeNormalize ? thresholds.map((v) => v / K) : thresholds;
+  const framesK = (v) => Math.max(1, Math.round(v * K));
+
   // 2) 卷积 = 窗内切点数 / 窗宽（帧）→ "每帧切点概率"
-  const W = Math.max(1, Math.min(n, Math.round(integralFrames)));
+  const W = Math.max(1, Math.min(n, framesK(integralFrames)));
   const density = new Float64Array(n);
   for (let i = 0; i < n; i += 1) {
     const hi = Math.min(n, i + Math.ceil(W / 2));
@@ -304,7 +359,7 @@ export function levelCurve({
   }
 
   // 3) movmean 平滑
-  const S = Math.max(1, Math.min(n, Math.round(smoothFrames)));
+  const S = Math.max(1, Math.min(n, framesK(smoothFrames)));
   const pre = new Float64Array(n + 1);
   for (let i = 0; i < n; i += 1) pre[i + 1] = pre[i] + density[i];
   const smoothed = new Float64Array(n);
@@ -315,8 +370,8 @@ export function levelCurve({
   }
 
   // 4) 带滞回的状态机（照抄 docx 的 calc_levels_and_jumps）
-  const up = thresholds.map((v) => v * (1 + hysteresis));
-  const down = thresholds.map((v) => v * (1 - hysteresis));
+  const up = th.map((v) => v * (1 + hysteresis));
+  const down = th.map((v) => v * (1 - hysteresis));
   const countAtLeast = (val, arr) => {
     let k = 0;
     for (const v of arr) if (val >= v) k += 1;
@@ -334,7 +389,7 @@ export function levelCurve({
     }
     levels[i] = Math.max(TIER_MIN, Math.min(TIER_MAX, cur));
   }
-  return { fps: rate, frames: n, density, smoothed, levels, thresholds };
+  return { fps: rate, frames: n, density, smoothed, levels, thresholds: th, timeNormalize };
 }
 
 /** 某一时刻的档位（就近取帧）。 */
@@ -552,13 +607,28 @@ export function applyStrategy(tiers, strategy = DEFAULT_STRATEGY) {
 export const INTEGRAL_REF_SCORE = 4;
 
 /**
+ * 积分阈值是按**这个帧率**标的（`T = 4 × 30 × 6` 正好落在设计的"6 秒一个采样点"上）。
+ *
+ * 之前这里写的是"实际 fps"，于是 T 随帧率线性涨，而 `acc` 累的逐帧分本来就与
+ * 帧率成反比（帧间隔越短差越小）—— **Σscore 与 fps 无关**。两者相乘的结果是
+ * 高帧率永远攒不够（实测同一段 60 秒素材、每秒累计 120 分：12fps 出 24 个采样点、
+ * 30fps 出 10 个、60fps 只剩 5 个）。
+ *
+ * **和 `BASE_FPS` 是同一个数**（#90 nit）：阈值表和积分阈值都标在 30fps 上，
+ * 换基准等于换掉整套标定，只改一个就会让两套判定错位。所以这里直接引用，不另写字面量。
+ */
+export const INTEGRAL_BASE_FPS = BASE_FPS;
+
+/**
  * **积分采样点（假切点）**：沿时间累加画面变化率，累够阈值就记一个点、然后清零。
  *
  * 这是用户要的"积分取帧"，顺序上**排在真切点之后**：
  *   - 真切点先定边界（它们是硬切，不能动）；
  *   - 假切点只在真切点之间补，并且离真切点太近就不补（真切点自己已经是边界）。
  *
- * **阈值必须是绝对值**：`T = INTEGRAL_REF_SCORE × fps × equivSeconds`。
+ * **阈值必须是绝对值**：`T = INTEGRAL_REF_SCORE × INTEGRAL_BASE_FPS × equivSeconds`。
+ * 注意乘的是**基准帧率（30）而不是实际 fps** —— 逐帧分与 fps 成反比，Σscore 与 fps 无关，
+ * 乘实际 fps 会让高帧率素材的采样点直接消失（见 `INTEGRAL_BASE_FPS` 的注释）。
  *
  * 曾经写成 `T = 全片平均每秒变化量 × equivSeconds` —— 那是错的：画面动得越厉害，
  * 平均分越高，阈值也跟着涨，两者抵消，于是不管素材多快多慢，都是固定
@@ -574,9 +644,26 @@ export const INTEGRAL_REF_SCORE = 4;
  *          fps?:number}} o
  * @returns {number[]} 采样时刻（绝对秒，升序）
  */
-export function integralMarks({
+export function integralMarks({ duration, ...rest } = {}) {
+  return integralAccum({ duration, ...rest }).marks;
+}
+
+/**
+ * 积分器的**完整轨迹**：出点 + 每一帧的"攒了多少"。
+ *
+ * `integralMarks` 就是这个函数的 `.marks` —— **只有一份累加实现**。
+ * 拆出来是为了训练：`q` 头如果只学"出点＝1、其余＝0"的二分类，它可以用
+ * "哪一帧变化大"这个捷径蒙过去（因为阈值穿越点常常和变化尖峰重合），
+ * 学不到真正的累加相位 —— 实测出点把时间轴切成的各段，累计变化的变异系数是
+ * 积分器的 3~10 倍。改用 `frac` 当回归目标，排位就由累加量本身定义，绕不过去。
+ *
+ * @returns {{marks:number[], frac:Float64Array, t:Float64Array, T:number}}
+ *   `frac[i]` 是第 i 个有效采样点（`clean` 过滤后）的 `min(1, acc/T)`，
+ *   触发时归零重新积 —— 也就是"距上次出点攒了多少"。
+ */
+export function integralAccum({
   duration, series = [], cuts = [], start = 0,
-  equivSeconds = 6, minGap = 0.8, skipNearCut = 0.35, fps,
+  equivSeconds = 6, minGap = 0.8, skipNearCut = 0.35, fps, timeNormalize = true,
 } = {}) {
   if (!(duration > 0)) throw new RangeError(`duration must be > 0, got ${duration}`);
   const pts = (Array.isArray(series) ? series : [])
@@ -593,22 +680,32 @@ export function integralMarks({
     : (pts.length > 1 && pts[pts.length - 1].t > pts[0].t
       ? (pts.length - 1) / (pts[pts.length - 1].t - pts[0].t)
       : 12);
-  const T = INTEGRAL_REF_SCORE * rate * equivSeconds;
-  if (!(T > 0)) return [];
+  // 折算：用基准帧率，不用实际 fps（关掉 timeNormalize 就退回旧口径）
+  const T = INTEGRAL_REF_SCORE * (timeNormalize ? INTEGRAL_BASE_FPS : rate) * equivSeconds;
 
-  const out = [];
+  const marks = [];
+  const n = clean.length;
+  const frac = new Float64Array(n);
+  const t = new Float64Array(n);
+  for (let i = 0; i < n; i += 1) t[i] = clean[i].t;
+  if (!(T > 0)) return { marks, frac, t, T: 0 };
+
   let acc = 0;
   let last = -Infinity;
-  for (const p of clean) {
+  for (let i = 0; i < n; i += 1) {
+    const p = clean[i];
     acc += Math.max(0, Number(p.score) || 0);
+    frac[i] = Math.min(1, acc / T);
     if (acc < T) continue;
     acc = 0;                                   // 触发即清零，重新积
+    // 注意：minGap / 近切点这两道只是"这个点不记"，**清零已经发生了** ——
+    // 这是线上既有行为，不要"顺手改成先判后清"，那会让密度整体变高。
     if (p.t - last < minGap) continue;
     if (real.some((c) => Math.abs(c - p.t) < skipNearCut)) continue;
-    out.push(+p.t.toFixed(3));
+    marks.push(+p.t.toFixed(3));
     last = p.t;
   }
-  return out;
+  return { marks, frac, t, T };
 }
 
 /* ------------------------------------------------------------------ 帧序列 */
@@ -687,6 +784,98 @@ export function framesFromBounds({
     } else break;
   }
   return segs;
+}
+
+/**
+ * **静态长镜头的密度兜底**（issue #87）。
+ *
+ * 病：密度只由切点推。一段 PPT / 课件 / 单机位讲座，全片可能只有 1 个切点，
+ * 于是整段被当成"一个镜头"，钉死 1 帧/格、一格 40 秒 —— 中间翻过去的十几页全看不见，
+ * 而且清单里没有任何提示，调用方以为"成功了"。
+ *
+ * 这不是"切点检测不够灵"：幻灯片翻页是**内容替换**，不是镜头变化；扫描器的面积门槛
+ * （`cutAbs` / mc 80）本来就是给影视素材定的。所以这里做的是**按时间兜底**，不是调阈值：
+ * 切点撑不起密度时，至少每 `STATIC_SHOT_MAX_SEC` 秒留一帧。
+ *
+ * 只在"整个窗口 ≤1 个真切点"时生效，且帧数封顶 `STATIC_SHOT_MAX_FRAMES` ——
+ * 一段 40 分钟的单机位讲座不该按时间切出 80 帧。
+ */
+export const STATIC_SHOT_MAX_SEC = 30;
+export const STATIC_SHOT_MAX_FRAMES = 8;
+/** 短于这个长度的窗口不兜底：十几秒的单镜头本来就该一帧 */
+export const STATIC_SHOT_MIN_SEC = 60;
+
+/**
+ * 这个窗口要不要走时间兜底（纯函数，好测）。
+ *
+ * @param {{segs?:Array<{from:number,to:number,cut?:boolean}>, duration?:number,
+ *          minSec?:number, maxSec?:number}} o
+ * @returns {boolean}
+ */
+export function needsTimeFloor({ segs = [], duration = 0, minSec = STATIC_SHOT_MIN_SEC,
+  maxSec = STATIC_SHOT_MAX_SEC } = {}) {
+  if (!(duration >= minSec)) return false;
+  const realCuts = segs.filter((s) => s?.cut === true).length;
+  if (realCuts > 1) return false;                       // 密度能算出来，不插手
+  return segs.some((s) => (Number(s.to) - Number(s.from)) > maxSec);
+}
+
+/**
+ * 把过长的段按时间切开（纯函数，不改入参）。
+ *
+ * 每次都挑**当前最长**的那一段，一次切成"够用的等分"，直到都 ≤ `maxSec` 或总帧数到 `cap`。
+ * 切出来的新段 `via: 'time'`（清单靠它说"这段是按时间兜底的"），
+ * 只有第一段继承原来的 `cut` 标记。
+ *
+ * **为什么不是"每次切两半"**（issue #89）：二分是"切到 ≤maxSec **或** 撞 cap 就停"，
+ * 撞 cap 时会留下超标的格子 —— 而清单一直写着 `≤maxSec each`，实测有 39.6 秒的格子，
+ * 下游模型照着这句话算就会对不上账。改成按需等分：一段 90 秒要 ≤30 秒就是切 3 刀，
+ * 不是先切 45+45 再各来一刀（4 段），同样满足上限但少吃一个额度，cap 就不容易撞。
+ * 真撞上了也没关系：`splitStaticShots` 只负责尽力，清单会报**实际最长那一格**。
+ *
+ * @param {Array<{from:number,to:number,cut?:boolean,via?:string}>} segs
+ * @param {{maxSec?:number, cap?:number}} [o]
+ */
+export function splitStaticShots(segs, { maxSec = STATIC_SHOT_MAX_SEC,
+  cap = STATIC_SHOT_MAX_FRAMES } = {}) {
+  if (!Array.isArray(segs) || segs.length === 0) return segs;
+  const limit = Math.max(1, Math.min(Number(cap) || segs.length, 64));
+  if (segs.length >= limit) return segs;
+  const out = segs.map((s) => ({ ...s }));
+  let guard = 0;
+  while (out.length < limit && guard < 64) {
+    guard += 1;
+    let k = -1;
+    for (let i = 0; i < out.length; i += 1) {
+      const len = out[i].to - out[i].from;
+      if (len > maxSec && (k === -1 || len > out[k].to - out[k].from)) k = i;
+    }
+    if (k === -1) break;                                 // 没有超标段了
+    const s = out[k];
+    const len = s.to - s.from;
+    if (!(len > 0)) break;
+    // 这一段要切成几片才 ≤maxSec（至少 2 片）；额度不够就按剩下的用完为止
+    const want = Math.max(2, Math.min(Math.ceil(len / maxSec - 1e-9), limit - out.length + 1));
+    out.splice(k, 1, ...evenSplit(s, want));
+  }
+  return out;
+}
+
+/** 把一段等分成 `k` 片；端点取原值，露点误差不会累积到总时长上 */
+function evenSplit(s, k) {
+  const parts = [];
+  const step = (s.to - s.from) / k;
+  for (let j = 0; j < k; j += 1) {
+    const from = j === 0 ? s.from : s.from + step * j;
+    const to = j === k - 1 ? s.to : s.from + step * (j + 1);
+    parts.push({
+      ...s, from, to,
+      t: (from + to) / 2,
+      cut: j === 0 ? s.cut : false,
+      via: 'time',
+    });
+  }
+  return parts;
 }
 
 /**
