@@ -13,13 +13,13 @@ export function parameters(kind) {
     oneOf: [
       ...(wish ? [branch({})] : []),
       branch({
-        action: { const: 'update', description: wish ? 'Create an entry or replace its text.' : 'Replace the text at the specified ID, or create a new entry if that ID does not exist.' },
-        id: idField(wish ? 'Use the exact ID of the entry to replace. For a new entry, choose a short kebab-case ID without the reserved ui- prefix.' : 'Use the exact existing ID when editing. To create an entry, choose a short, descriptive kebab-case ID. The ui- prefix is reserved for IDs assigned by the settings page; you may only use it to edit an existing entry.'),
-        text: { type: 'string', minLength: 1, maxLength: 500, description: wish ? 'The full text to store, not a description of the edit. The configured length limit may be lower than the schema maximum.' : 'Full replacement text, not an instruction for editing. The configured length limit may be lower.' },
+        action: { const: 'update', description: wish ? 'Create an entry or replace its text.' : 'Create a setting or replace its text.' },
+        id: idField(wish ? 'Use the exact ID of the entry to replace. For a new entry, choose a short kebab-case ID without the reserved ui- prefix.' : 'Exact ID of an existing setting, or a short, descriptive kebab-case ID for a new one. The `ui-` prefix is reserved for IDs assigned by the settings page.'),
+        text: { type: 'string', minLength: 1, maxLength: 500, description: wish ? 'The full text to store, not a description of the edit. The configured length limit may be lower than the schema maximum.' : 'Full text to store, not editing instructions. The configured length limit may be lower than the schema maximum.' },
       }, ['action', 'id', 'text']),
       branch({
-        action: { const: 'remove', description: wish ? 'Delete an entry.' : 'Delete the entry with the specified ID.' },
-        id: idField(wish ? 'The exact ID of the entry to delete, including its ui- prefix if present.' : 'Exact ID of the entry to delete, including ui- IDs.'),
+        action: { const: 'remove', description: wish ? 'Delete an entry.' : 'Delete a setting.' },
+        id: idField(wish ? 'The exact ID of the entry to delete, including its ui- prefix if present.' : 'Exact ID of the setting to delete, including its `ui-` prefix if present.'),
       }, ['action', 'id']),
     ],
   };
@@ -27,7 +27,7 @@ export function parameters(kind) {
 
 const toolInfo = {
   wishes: ['memory_wish', 'Call with no arguments to read the current wish list. Use update to add or replace an entry, or remove to delete one. Each successful call returns the current list.'],
-  settings: ['memory_setting', 'When enabled, the current settings appear automatically in context as a single list. This tool saves or removes a setting and reports the outcome.'],
+  settings: ['memory_setting', 'Read the current settings from context. To create or replace a setting, pass `action: "update"` with `id` and `text`. To delete a setting, pass `action: "remove"` with `id`.'],
 };
 
 function renderResult(kind, result) {

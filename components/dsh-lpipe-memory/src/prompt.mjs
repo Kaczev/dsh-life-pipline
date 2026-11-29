@@ -6,4 +6,4 @@ At a natural pause, consider what you would choose to explore, make, or experien
 When you have no user task and are deciding what to do next, check your wishes. Do not keep a run open just to check. A saved wish is an option, not an instruction. Revise it when what you want changes. Remove it when it is fulfilled or no longer interests you. Leave it alone if now is simply not the right time.`;
 
 export const SETTING_PROMPT = `## Settings
-Save stable facts and preferences that are likely to matter across unrelated conversations. Keep entries concise and current; revise or remove them when they are no longer accurate or useful. Do not save temporary task-specific context.`;
+Settings hold stable facts and preferences likely to matter across unrelated conversations. Save them only if they meet that test. Keep entries concise and current. Revise or remove entries that are no longer accurate or useful.`;

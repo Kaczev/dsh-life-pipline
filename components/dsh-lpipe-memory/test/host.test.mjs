@@ -73,11 +73,15 @@ test('Host scopes prompts and tools to live top-level agents and applies scope c
   assertScope(main, true);
   for (const agent of [ordinary, fork, child, detached, main.id, undefined]) assertScope(agent, false);
   assert.match(wishPrompt.text({ scope: main }), /^## Wishes\n/);
-  assert.match(settingPrompt.text({ scope: main }), /across unrelated conversations/);
+  assert.match(settingPrompt.text({ scope: main }), /across unrelated conversations\. Save them only if they meet that test\./);
   const recollections = sections.get('dsh-lpipe-memory/recollections').text({ scope: main });
-  assert.match(recollections, /exit it even if no replacement scene is ready/);
-  assert.match(recollections, /should not interrupt unrelated work or force a selection/);
-  assert.match(recollections, /merge, condense, or discard lower-value information as needed, including an entire scene/);
+  assert.match(recollections, /consult the matching scene before answering or asking the user to repeat those details/);
+  assert.match(recollections, /A passing mention does not require a lookup\. Read without selecting for a one-off lookup; select when continuing work on the topic\./);
+  assert.match(recollections, /Leave the active scene when the conversation moves away from it, even if there is no replacement/);
+  assert.match(recollections, /At the scene limit, consolidate or discard lower-value material/);
+  assert.match(settings.tool.description, /^Read the current settings from context\./);
+  assert.match(tools.get('memory_scene').tool.description, /read its entries without switching/);
+  assert.match(tools.get('memory_recollection').tool.parameters.properties.kind.description, /an idea the assistant had in that situation, not a fact about it/);
   assert.deepEqual(state.sharedLists, { wishes: false, settings: true, recollections: false });
   for (const payload of [null, 'true', 1, { allSessions: true }, { kind: 'other', enabled: true },
     { kind: 'settings', enabled: 1 }, { kind: 'wishes' }, { kind: 'wishes', enabled: true, extra: 1 }]) {
@@ -293,7 +297,7 @@ test('Recollections browse independently of selection, scope, and catalog admiss
   let now = Date.now();
   t.mock.method(Date, 'now', () => now);
   const a = make('main'), b = make('other');
-  const reminder = 'No scene is selected. Consider selecting a relevant scene, or creating or updating one when useful. This is only a reminder; do not interrupt unrelated work or force a choice';
+  const reminder = '<current-recollections>\nNo scene is selected.\n</current-recollections>';
   assert.ok((await a.next()).includes(reminder));
   assert.equal(await a.next(), '');
   assert.equal(await b.next(), '');
