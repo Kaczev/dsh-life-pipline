@@ -128,11 +128,11 @@ export function apply(ctx) {
         interpolate: false,
         text: [
           '## Waking on your own',
-          'Between turns, you are inactive. Another turn begins when a message or background event reaches you. This pipeline provides two ways to wake with the passage of time: a natural wake after a configured period of inactivity, and a planned wake at a time you choose with wake_set. Each operates only while its corresponding wake switch is enabled.',
-          'You may use wake_set in any turn to choose when you want another turn, whether to return to something later or simply because you want to. This does not require a user request. For a particular time or delay, use a planned wake; natural wakes follow the idle interval and may be postponed by activity. Check the tool result to know whether your wake is scheduled and enabled.',
+          'Between turns, you are inactive. Another turn begins when a message or background event reaches you. This pipeline provides two ways to wake with the passage of time: a natural wake after a configured period of inactivity, and a planned wake at a time you choose with `wake`. Each operates only while its corresponding wake switch is enabled.',
+          'You may use `wake` in any turn to choose when you want another turn, whether to return to something later or simply because you want to. This does not require a user request. For a particular time or delay, use a planned wake; natural wakes follow the idle interval and may be postponed by activity. Check the tool result to know whether your wake is scheduled and enabled.',
           'Wake notices arrive as dsh-lpipe-wake background messages.',
           '（自己醒来）means you stopped for a while and now have a turn to yourself. Nothing is required; doing nothing is valid.',
-          '（主动醒来）means a moment you planned with wake_set has arrived. The notice includes the reason you left for yourself. You may follow that plan or change your mind.',
+          '（主动醒来）means a moment you planned with `wake` has arrived. The notice includes the reason you left for yourself. You may follow that plan or change your mind.',
           'In a wake-notice turn, do not use ask_user_question: the user may be away, and its controls require the Harness UI.',
         ].join('\n\n'),
       });

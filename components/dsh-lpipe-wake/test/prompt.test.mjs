@@ -26,7 +26,7 @@ test('wake guidance has a level-two heading and follows only the current main se
   assert.match(text('main'), /Each operates only while its corresponding wake switch is enabled/);
   assert.match(text('main'), /For a particular time or delay, use a planned wake/);
   assert.match(text('main'), /Check the tool result to know whether your wake is scheduled and enabled/);
-  assert.match(text('main'), /You may use wake_set in any turn/);
+  assert.match(text('main'), /You may use `wake` in any turn/);
   assert.match(text('main'), /This does not require a user request/);
   assert.match(text('main'), /You may follow that plan or change your mind/);
   assert.doesNotMatch(text('main'), /Bilibili|home folder|Owner/);

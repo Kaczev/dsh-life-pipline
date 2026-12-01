@@ -71,7 +71,7 @@ function normalizeDetailEntry(entry, field, index) {
   if (!content) throw new FocusToolArgsError(`${location}.content must be nonblank`);
   const result = { content };
   for (const property of ['known', 'unknown']) {
-    if (!Object.hasOwn(entry, property)) continue;
+    if (!Object.hasOwn(entry, property) || entry[property] === '') continue;
     const text = checkText(entry[property], `${location}.${property}`);
     if (!text) throw new FocusToolArgsError(`${location}.${property} must be nonblank when provided`);
     result[property] = text;

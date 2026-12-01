@@ -90,6 +90,18 @@ test('chat_send on QQ uses the explicitly selected private target', async () => 
   assert.equal(calls.at(-1).options.scope, 'c2c');
 });
 
+test('chat_login defaults a blank action to status without submitting blank pairing codes', async () => {
+  const submitted = [];
+  const weixin = { loginState: () => null, submitVerifyCode: code => { submitted.push(code); return true; } };
+  const login = createChatTools({ channels: { weixin } }).find(tool => tool.name === 'chat_login');
+  const channel = 'weixin';
+  assert.deepEqual(await login.execute({ channel, action: '' }), await login.execute({ channel }));
+  for (const code of ['', undefined]) assert.equal((await login.execute({ channel, action: 'code', code })).accepted, false);
+  assert.deepEqual(submitted, []);
+  assert.equal((await login.execute({ channel, action: 'code', code: '1234' })).accepted, true);
+  assert.deepEqual(submitted, ['1234']);
+});
+
 test('every tool publishes an object parameter schema', () => {
   for (const tool of Object.values(tools)) {
     assert.equal(tool.parameters.type, 'object', tool.name);

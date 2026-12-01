@@ -61,11 +61,11 @@ function setup() {
   return { tool, calls, state };
 }
 
-test('at and lock share local clock/date parser while lock never appends a plan', async () => {
+test('schedule and lock share local clock/date parser while lock never appends a plan', async () => {
   for (const value of ['7:20', '07:20:30', '2026-11-14 07:20', '2026-11-14T07:20:00+08:00']) {
     const a = setup(), b = setup();
-    await a.tool.execute({ at: value, reason: 'new' });
-    await b.tool.execute({ lock: value });
+    await a.tool.execute({ action: 'schedule', time: value, reason: 'new' });
+    await b.tool.execute({ action: 'lock', time: value });
     assert.equal(a.calls[0][1].at, b.calls[0][1], value);
     assert.equal(a.state.plannedWakes.length, 2);
     assert.equal(b.state.plannedWakes.length, 1);
@@ -73,34 +73,37 @@ test('at and lock share local clock/date parser while lock never appends a plan'
   }
 });
 
-test('compound duration works for in and lock', async () => {
-  for (const field of ['in', 'lock']) {
-    const { tool, calls } = setup();
-    await tool.execute({ [field]: '3h30m' });
-    assert.equal(field === 'in' ? calls[0][1].at : calls[0][1], now + 12_600_000);
+test('compound and bare-minute durations work for schedule and lock', async () => {
+  for (const action of ['schedule', 'lock']) {
+    for (const time of ['3h30m', '210']) {
+      const { tool, calls } = setup();
+      await tool.execute({ action, time });
+      assert.equal(action === 'schedule' ? calls[0][1].at : calls[0][1], now + 12_600_000);
+    }
   }
 });
 
-test('invalid tool input never mutates state and errors include examples', async () => {
-  for (const input of [{ at: '2026-11-12 07:20' }, { at: '2026-02-30 07:20' }, { lock: '24:00' }, { lock: '0h' }, { in: '0' }, { in: '1h junk' }]) {
+test('invalid times never mutate state and errors explain accepted formats', async () => {
+  for (const action of ['schedule', 'lock']) for (const time of ['2026-11-12 07:20', '2026-02-30 07:20', '24:00', '0h', '0', '1h junk']) {
+    const input = { action, time };
     const { tool, calls } = setup();
     const result = await tool.execute(input);
     assert.equal(calls.length, 0, JSON.stringify(input));
     assert.match(result.summary, /请用/);
-    assert.match(result.summary, /07:20|45m|3h30m/);
+    assert.match(result.summary, /正时长.*ISO/);
   }
 });
 
-test('wake_set includes remaining plans on success and errors; wake_check lists every plan', async () => {
+test('wake reports remaining plans on success and errors; check lists every plan', async () => {
   const { tool, state } = setup();
-  const result = await tool.execute({ lock: '1h' });
+  const result = await tool.execute({ action: 'lock', time: '1h' });
   assert.match(result.summary, /当前主动唤醒：1 项/);
   assert.match(result.summary, /id: old/);
-  const failed = await tool.execute({ at: 'invalid' });
+  const failed = await tool.execute({ action: 'schedule', time: 'invalid' });
   assert.match(failed.summary, /id: old/);
   state.plannedWakes.push({ id: 'second', at: now + 120_000, reason: 'second reason' });
-  const [, check] = createWakeTools({ runner: { snapshot: () => state }, now: () => now });
-  const checked = await check.execute();
+  const checked = await tool.execute({ action: 'check' });
+  assert.match(checked.summary, /锁着，到点自动恢复/);
   assert.match(checked.summary, /id: old/);
   assert.match(checked.summary, /id: second/);
   assert.match(checked.summary, /second reason/);
@@ -109,17 +112,27 @@ test('wake_set includes remaining plans on success and errors; wake_check lists 
 test('full schedule rejects appends rather than confirming a silently discarded plan', async () => {
   const { tool, calls, state } = setup();
   state.plannedWakes = Array.from({ length: 20 }, (_, i) => ({ id: `p${i}`, at: now + (i + 1) * 60_000 }));
-  const result = await tool.execute({ in: '1h' });
+  const result = await tool.execute({ action: 'schedule', time: '1h' });
   assert.equal(calls.length, 0);
   assert.match(result.summary, /已达上限（20 个），本次没有新增/);
   assert.match(result.summary, /当前主动唤醒：20 项/);
 });
 
-test('tool descriptions distinguish appending plans from natural-only lock', () => {
-  const { tool } = setup();
-  assert.match(tool.description, /append/);
-  assert.match(tool.description, /does not add an active wake/);
-  assert.match(tool.parameters.properties.at.description, /local time/);
-  assert.match(tool.parameters.properties.in.description, /3h30m/);
-  assert.match(tool.parameters.properties.lock.description, /Does not add, replace, or cancel active plans/);
+test('wake schema and dispatch both reject fields from other actions', async () => {
+  const { tool, calls } = setup();
+  assert.deepEqual(tool.parameters.oneOf.map(branch => [
+    branch.properties.action.const, branch.required, Object.keys(branch.properties), branch.additionalProperties,
+  ]), [
+    ['check', ['action'], ['action'], false],
+    ['schedule', ['action', 'time'], ['action', 'time', 'reason'], false],
+    ['cancel', ['action', 'id'], ['action', 'id'], false],
+    ['lock', ['action', 'time'], ['action', 'time'], false],
+    ['unlock', ['action'], ['action'], false],
+  ]);
+  for (const input of [{}, { action: 'schedule', time: '' }, { action: 'schedule' },
+    { action: 'schedule', time: '1h', reason: false }, { action: 'lock', time: '1h', reason: '' },
+    { action: 'unlock', time: '' }, { action: 'check', id: '' }]) {
+    assert.match((await tool.execute(Object.freeze(input))).summary, /请选择|需要非空|不接受|必须是字符串/);
+  }
+  assert.deepEqual(calls, []);
 });

@@ -38,7 +38,11 @@ export function createTools({api, watch, site, login, status, saveQr, signal:hos
       const signal = signals.length ? AbortSignal.any(signals) : undefined;
       signal?.throwIfAborted();
       try {
-        const result = await call(args, signal);
+        const input = { ...args };
+        for (const [key, field] of Object.entries(properties)) {
+          if (input[key] === '' && !required.includes(key) && (field.type === 'string' || field.anyOf?.some(option => option.type === 'string'))) delete input[key];
+        }
+        const result = await call(input, signal);
         signal?.throwIfAborted();
         return result;
       } catch (error) {

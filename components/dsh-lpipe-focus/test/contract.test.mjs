@@ -58,7 +58,8 @@ test('seven detail lists share the entry contract and at least one of four durab
     assert.deepEqual(list.items.required, ['content']);
     assert.deepEqual(Object.keys(list.items.properties).sort(), ['content', 'known', 'unknown']);
     for (const property of Object.values(list.items.properties)) assert.equal(property.type, 'string');
-    for (const malformed of ['legacy text', 7, null, {}, ['text'], [null], [{}], [{ content: 3 }],
+    assert.deepEqual(validateFocusEquateArgs({ ...layer('contract'), next: point('Continue.'), [field]: [{ content: 'Keep', known: '', unknown: '' }] })[field], point('Keep'));
+    for (const malformed of ['legacy text', 7, null, {}, ['text'], [null], [{}], [{ content: '' }], [{ content: 'OK', known: ' ' }], [{ content: 3 }],
       [{ content: ' \n\t' }], [{ content: 'a\x00b' }], [{ content: 'OK', known: 7 }],
       [{ content: 'OK', unknown: null }], [{ content: 'OK', typo: 'unknown' }],
       [{ content: 'OK', known: 'bad\x00text' }], [{ content: 'OK', unknown: 'bad\x00text' }]]) {

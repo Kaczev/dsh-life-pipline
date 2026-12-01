@@ -278,7 +278,7 @@ test('the settings page reads and moves the schedule over RPC', async () => {
   assert.equal(empty.ok, false, 'saving nothing is refused');
 });
 
-test('wake_set plans a moment with its reason, wake_check reads both kinds', async () => {
+test('wake schedules plans, reads both kinds and cancels one by ID', async () => {
   assert.equal(parseDuration('45m'), 45 * 60_000);
   assert.equal(parseDuration('2h'), 2 * HOUR);
   assert.equal(parseDuration('90s'), 90_000);
@@ -286,27 +286,34 @@ test('wake_set plans a moment with its reason, wake_check reads both kinds', asy
   assert.equal(parseDuration('soon'), null);
 
   const runner = fakeRunner({ lastActivityEndedAt: T0, nextWakeAt: T0 + HOUR });
-  const [set, check] = createWakeTools({ runner, now: () => T0 });
-  assert.equal(set.name, 'wake_set');
-  assert.equal(check.name, 'wake_check');
+  const [wake] = createWakeTools({ runner, now: () => T0 });
+  assert.equal(wake.name, 'wake');
 
-  const placed = await set.execute({ in: '45m', reason: '提醒他吃药' });
+  const placed = await wake.execute({ action: 'schedule', time: '45m', reason: '提醒他吃药' });
   assert.equal(placed.manual.next.at, new Date(T0 + 45 * 60_000).toISOString());
   assert.equal(placed.manual.next.reason, '提醒他吃药');
   assert.match(placed.summary, /主动唤醒定在/);
 
-  const read = await check.execute({});
+  const read = await wake.execute({ action: 'check' });
   assert.match(read.summary, /主动唤醒：.*提醒他吃药/);
   assert.match(read.summary, /自然唤醒：/);
   assert.equal(read.natural.nextWakeAt, new Date(T0 + HOUR).toISOString());
 
-  const second = await set.execute({ at: '2026-11-05T08:00:00+08:00' });
+  const second = await wake.execute({ action: 'schedule', time: '2026-11-05T08:00:00+08:00' });
   assert.equal(second.manual.count, 2, 'plans stack instead of replacing');
 
-  const cancelled = await set.execute({ cancel: true });
-  assert.equal(cancelled.manual.count, 0);
+  assert.equal(placed.id, placed.manual.plannedWakes[0].id);
+  assert.notEqual(second.id, placed.id);
+  for (const args of [{ id: '' }, { id: ' ' }, { id: false }, {}, { id: 'stale' }, { id: placed.id, time: '' }]) {
+    const result = await wake.execute({ action: 'cancel', ...args });
+    assert.deepEqual(result.manual.plannedWakes, second.manual.plannedWakes);
+    assert.equal(result.lastCancelled, null);
+  }
+  const cancelled = await wake.execute({ action: 'cancel', id: placed.id });
+  assert.deepEqual(cancelled.manual.plannedWakes.map(plan => plan.id), [second.id]);
+  await wake.execute({ action: 'cancel', id: second.id });
 
-  const lonely = await check.execute({});
+  const lonely = await wake.execute({ action: 'check' });
   assert.match(lonely.summary, /主动唤醒：没有安排/);
 });
 
@@ -317,18 +324,18 @@ test('a quiet switch and a cancelled plan both explain themselves', async () => 
     naturalEnabled: false,
     manualEnabled: false,
   });
-  const [set, check] = createWakeTools({ runner, now: () => T0 });
+  const [wake] = createWakeTools({ runner, now: () => T0 });
 
-  const placed = await set.execute({ in: '20m', reason: '提醒他吃药' });
+  const placed = await wake.execute({ action: 'schedule', time: '20m', reason: '提醒他吃药' });
   assert.match(placed.summary, /开关关着/, 'a plan made under a closed switch says so up front');
 
-  const read = await check.execute({});
+  const read = await wake.execute({ action: 'check' });
   assert.match(read.summary, /主动唤醒：.*开关关着/);
   assert.match(read.summary, /自然唤醒：.*开关关着/);
 
   // Somebody cancels the plan from the settings page.
   runner.cancelWake('p1', 'page');
-  const after = await check.execute({});
+  const after = await wake.execute({ action: 'check' });
   assert.match(after.summary, /主动唤醒：没有安排/, 'the plan is gone');
   assert.match(after.summary, /被.*取消/, 'and the reason for the silence is named');
   assert.match(after.summary, /取消了/);
@@ -336,39 +343,39 @@ test('a quiet switch and a cancelled plan both explain themselves', async () => 
 
   // One I cancelled myself is attributed to me, not to the owner.
   const mine = fakeRunner({ lastActivityEndedAt: T0, nextWakeAt: T0 + HOUR });
-  const [set2, check2] = createWakeTools({ runner: mine, now: () => T0 });
-  await set2.execute({ in: '10m', reason: '去看看' });
-  await set2.execute({ cancel: true });
-  const told = await check2.execute({});
+  const [wake2] = createWakeTools({ runner: mine, now: () => T0 });
+  const ownPlan = await wake2.execute({ action: 'schedule', time: '10m', reason: '去看看' });
+  await wake2.execute({ action: 'cancel', id: ownPlan.id });
+  const told = await wake2.execute({ action: 'check' });
   assert.match(told.summary, /被我取消/);
   assert.equal(told.lastCancelled.source, 'tool');
 });
 
 test('a lock is set by a duration or a moment, and explained when it is on', async () => {
   const runner = fakeRunner({ lastActivityEndedAt: T0, nextWakeAt: T0 + HOUR });
-  const [set, check] = createWakeTools({ runner, now: () => T0 });
+  const [wake] = createWakeTools({ runner, now: () => T0 });
 
-  const locked = await set.execute({ lock: '3h' });
+  const locked = await wake.execute({ action: 'lock', time: '3h' });
   assert.equal(runner.snapshot().naturalLockUntil, T0 + 3 * HOUR);
   assert.match(locked.summary, /自然唤醒锁到/);
   assert.match(locked.summary, /这段时间不会自己醒来/);
 
-  const read = await check.execute({});
+  const read = await wake.execute({ action: 'check' });
   assert.match(read.summary, /锁着，到点自动恢复/);
   assert.equal(read.natural.lockUntil, new Date(T0 + 3 * HOUR).toISOString());
 
-  const byMoment = await set.execute({ lock: '2026-11-05T09:00:00+08:00' });
+  const byMoment = await wake.execute({ action: 'lock', time: '2026-11-05T09:00:00+08:00' });
   assert.equal(runner.snapshot().naturalLockUntil, Date.parse('2026-11-05T09:00:00+08:00'));
   assert.match(byMoment.summary, /自然唤醒锁到/);
 
-  const nonsense = await set.execute({ lock: 'before lunch' });
-  assert.match(nonsense.summary, /看不懂这个锁的时间/);
+  const nonsense = await wake.execute({ action: 'lock', time: 'before lunch' });
+  assert.match(nonsense.summary, /时间无效/);
   assert.equal(runner.snapshot().naturalLockUntil, Date.parse('2026-11-05T09:00:00+08:00'), 'a rejected lock changes nothing');
 
-  const unlocked = await set.execute({ unlock: true });
+  const unlocked = await wake.execute({ action: 'unlock' });
   assert.equal(runner.snapshot().naturalLockUntil, null);
   assert.match(unlocked.summary, /锁解开了/);
-  assert.doesNotMatch((await check.execute({})).summary, /锁着/);
+  assert.doesNotMatch((await wake.execute({ action: 'check' })).summary, /锁着/);
 });
 
 test('the page can lock and unlock the natural kind over RPC', async () => {

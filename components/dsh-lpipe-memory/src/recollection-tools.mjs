@@ -34,7 +34,14 @@ const defines = {
 
 export function createRecollectionTool(kind, service) {
   return { name: `memory_${kind}`, ...defines[kind],
-    execute: (input, exec) => service.recall(kind, input, exec?.agent, exec?.signal),
+    execute(input, exec) {
+      const args = { ...input };
+      const fields = kind === 'scene' ? ['description'] : ['kind', 'text'];
+      for (const field of fields) {
+        if (args[field] === '') delete args[field];
+      }
+      return service.recall(kind, args, exec?.agent, exec?.signal);
+    },
     output: { schema: { type: 'object', properties: { ok: { type: 'boolean' } }, required: ['ok'] },
       render: (_, result) => [{ type: 'text', text: !result.ok ? `Memory error (${result.code}): ${result.message}`
         : result.outcome === 'exited' ? 'No scene is selected.'

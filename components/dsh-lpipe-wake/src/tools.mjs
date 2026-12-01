@@ -52,14 +52,15 @@ function lockedUntil(natural, now) {
 }
 
 function naturalLine(natural, now = Date.now()) {
-  if (!natural.nextWakeAt) return '自然唤醒：还没有起算（主会话里还没有事件）。';
-  const when = clockText(Date.parse(natural.nextWakeAt));
+  const status = natural.nextWakeAt
+    ? `${clockText(Date.parse(natural.nextWakeAt))}，即上次结束行动 + ${Math.round(natural.intervalMs / 60000)} 分钟。`
+    : '还没有起算（主会话里还没有事件）。';
   const at = lockedUntil(natural, now);
   const marks = [];
   if (natural.enabled === false) marks.push('开关关着，这个点不会叫');
   if (at !== null) marks.push(`${clockText(at)} 之前锁着，到点自动恢复`);
   const tail = marks.length > 0 ? `（${marks.join('；')}。）` : '';
-  return `自然唤醒：${when}，即上次结束行动 + ${Math.round(natural.intervalMs / 60000)} 分钟。${tail}`;
+  return `自然唤醒：${status}${tail}`;
 }
 
 /** `30 分钟后`, `2 小时后` — how far a planned moment is from now. */
@@ -101,112 +102,114 @@ function manualLine(manual, lastCancelled, lastWokeAt) {
   return `主动唤醒：${when}，${more}${why}${tail}`;
 }
 
-/**
- * Two tools, matching the two kinds of wake:
- *
- * - `wake_set` plans a wake I chose myself, with the note I want to read then.
- * - `wake_check` answers "when will I next wake, and why" for both kinds.
- */
-export function createWakeTools({ runner, now = () => Date.now() }) {
-  const plan = (input) => {
-    const schedule = readSchedule(runner, now);
-    if (Object.hasOwn(input, 'cancel')) {
-      const id = typeof input.cancel === 'string' ? input.cancel : null;
-      runner.cancelWake(id, 'tool');
-      const after = readSchedule(runner, now);
-      return {
-        ...after,
-        summary: id ? '那个主动唤醒已经取消。' : '主动唤醒全部清空。',
-      };
-    }
-    if (input.unlock === true) {
-      runner.setNaturalLock(null);
-      return { ...readSchedule(runner, now), summary: '自然唤醒的锁解开了：到点就会叫。' };
-    }
-    if (Object.hasOwn(input, 'lock')) {
-      const raw = String(input.lock ?? '').trim();
-      const duration = parseDuration(raw);
-      const current = now();
-      const lockedUntilAt = duration !== null ? current + duration : parseWakeTime(raw, current);
-      if (lockedUntilAt === null || !Number.isFinite(lockedUntilAt) || !Number.isFinite(new Date(lockedUntilAt).getTime()) || lockedUntilAt <= current) {
-        return { ...schedule, summary: `看不懂这个锁的时间，或时间已经过去：${raw}。请用 "3h30m"、"07:20"、"2026-11-13 07:20" 或带时区的 ISO 时间；无时区时使用电脑本地时间。` };
-      }
-      runner.setNaturalLock(lockedUntilAt);
-      const tail = schedule.natural.enabled === false ? '自然唤醒开关本来就关着，锁是多余的。' : '';
-      return {
-        ...readSchedule(runner, now),
-        summary: `自然唤醒锁到 ${clockText(lockedUntilAt)}（${gapText(lockedUntilAt, now())}），这段时间不会自己醒来。${tail}`,
-      };
-    }
-    let at = null;
-    if (Object.hasOwn(input, 'in')) {
-      const ms = parseDuration(input.in);
-      if (ms === null) return { ...schedule, summary: `看不懂这个时长：${input.in}。请用正时长，例如 "45m"、"3h30m"、"1h 20m" 或分钟数 "90"。` };
-      at = now() + ms;
-      if (!Number.isFinite(at) || !Number.isFinite(new Date(at).getTime())) return { ...schedule, summary: '时长超出可用日期范围。请用较短的正时长，例如 "45m" 或 "3h30m"。' };
-    } else if (Object.hasOwn(input, 'at')) {
-      const parsed = parseWakeTime(input.at, now());
-      if (parsed === null) return { ...schedule, summary: `看不懂这个时间，或时间已经过去：${input.at}。请用 "07:20"、"2026-11-13 07:20" 或带时区的 ISO 时间；无时区时使用电脑本地时间，只有时分时取下一次到达的时刻。` };
-      at = parsed;
-    }
-    if (at === null) return { ...schedule, summary: '请给我一个时间：`in`（如 "3h30m"）或 `at`（如 "07:20"、"2026-11-13 07:20" 或 ISO 时间）。' };
-    if (schedule.manual.count >= MAX_PLANNED) return { ...schedule, summary: `主动唤醒安排已达上限（${MAX_PLANNED} 个），本次没有新增。请先取消不再需要的安排。` };
-    const reason = typeof input.reason === 'string' ? input.reason.trim().slice(0, 200) : '';
-    runner.planWake({ at, reason });
-    const after = readSchedule(runner, now);
-    return {
-      ...after,
-      summary: `主动唤醒定在 ${clockText(at)}（${gapText(at, now())}）。${after.manual.count > 1 ? `现在一共 ${after.manual.count} 个安排。` : ''}${after.manual.enabled ? '' : '主动唤醒开关关着：这条排进去也不会触发。'}`,
-    };
-  };
+const fields = {
+  time: { type: 'string', minLength: 1, description: 'A positive delay, a local clock time, a local date and time, or an ISO 8601 timestamp with an offset. A delay without a unit is in minutes. A clock time means its next occurrence.' },
+  id: { type: 'string', minLength: 1, description: 'The ID of the planned wake to cancel.' },
+  reason: { type: 'string', description: 'Why the wake is scheduled.' },
+};
 
+const actions = {
+  check: { required: [], optional: [] },
+  schedule: { required: ['time'], optional: ['reason'] },
+  cancel: { required: ['id'], optional: [] },
+  lock: { required: ['time'], optional: [] },
+  unlock: { required: [], optional: [] },
+};
+
+function parseFutureTime(value, now) {
+  const delay = parseDuration(value);
+  const at = delay === null ? parseWakeTime(value, now) : now + delay;
+  return at !== null && at > now && Number.isFinite(new Date(at).getTime()) ? at : null;
+}
+
+function withPlans(schedule, summary) {
+  const plans = plannedWakeSummary({
+    plannedWakes: schedule.manual.plannedWakes.map(item => ({ ...item, at: Date.parse(item.at) })),
+    manualEnabled: schedule.manual.enabled,
+  });
+  return { ...schedule, summary: `${summary}\n${plans}` };
+}
+
+export function createWakeTools({ runner, now = () => Date.now() }) {
   return [{
-    name: 'wake_set',
-    description: 'Use `at` or `in` to append an active (self-planned) wake-up with a reason; existing active plans are not replaced or cancelled. Active plans survive activity. Use `cancel: true` to clear them all, or `cancel: "<id>"` for one. `lock` only silences natural wakes temporarily: it does not add an active wake, change existing active plans, or touch the natural switch. `unlock: true` lifts that lock. Dates and clocks without an offset use the current computer local timezone.',
+    name: 'wake',
+    description: 'Use `check` to list planned wakes and see whether natural wakes are locked. Use `schedule` with `time` and an optional `reason` to add a planned wake and get its ID. Use `cancel` with `id` to cancel one planned wake. Use `lock` with `time` to pause natural wakes until then without affecting planned wakes. Use `unlock` to remove the lock.',
     parameters: {
       type: 'object',
-      additionalProperties: false,
-      properties: {
-        in: { type: 'string', description: 'Append a wake after a positive duration: "45m", "2h", "90s", "3h30m", "1h 20m", or bare minutes "90". Existing active plans remain.' },
-        at: { type: 'string', description: 'Append a wake at a future time: H:mm or HH:mm[:ss] (next occurrence today/tomorrow), YYYY-MM-DD HH:mm[:ss] or T in computer local time, or ISO with Z/offset. Explicit past dates and invalid times are rejected; existing active plans remain.' },
-        reason: { type: 'string', description: 'The note I write for that moment, e.g. "return to this thought later".' },
-        cancel: { type: ['boolean', 'string'], description: 'true clears every planned wake; a string cancels that one by id.' },
-        lock: { type: 'string', description: 'Silence natural wakes only until a positive duration ("3h30m"), local clock ("7:20", next occurrence today/tomorrow), local date-time ("2026-11-13 07:20"), or ISO with Z/offset. Does not add, replace, or cancel active plans. Invalid times and explicit past dates are rejected.' },
-        unlock: { type: 'boolean', description: 'true lifts the natural wake lock.' },
-      },
+      oneOf: Object.entries(actions).map(([action, { required, optional }]) => ({
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          action: { type: 'string', const: action, description: 'The operation to perform.' },
+          ...Object.fromEntries([...required, ...optional].map(field => [field, fields[field]])),
+        },
+        required: ['action', ...required],
+      })),
     },
     output: {
       schema: {
         type: 'object',
         additionalProperties: true,
-        properties: { summary: { type: 'string' } },
+        properties: { id: { type: 'string' }, summary: { type: 'string' } },
         required: ['summary'],
       },
       render: (_args, value) => [{ type: 'text', text: value.summary }],
     },
-    async execute(args) {
-      const value = plan(args && typeof args === 'object' ? args : {});
-      return { ...value, summary: `${value.summary}\n${plannedWakeSummary({ plannedWakes: value.manual.plannedWakes.map(item => ({ ...item, at: Date.parse(item.at) })), manualEnabled: value.manual.enabled })}` };
-    },
-  }, {
-    name: 'wake_check',
-    description: 'Read the schedule: the next active wake (time and reason) and the next natural wake.',
-    parameters: { type: 'object', additionalProperties: false, properties: {} },
-    output: {
-      schema: {
-        type: 'object',
-        additionalProperties: true,
-        properties: { summary: { type: 'string' } },
-        required: ['summary'],
-      },
-      render: (_args, value) => [{ type: 'text', text: value.summary }],
-    },
-    async execute() {
+    async execute(input) {
+      const { action } = input ?? {};
       const schedule = readSchedule(runner, now);
-      return {
-        ...schedule,
-        summary: `${manualLine(schedule.manual, schedule.lastCancelled, schedule.lastWokeAt)}\n${plannedWakeSummary({ plannedWakes: schedule.manual.plannedWakes.map(item => ({ ...item, at: Date.parse(item.at) })), manualEnabled: schedule.manual.enabled })}\n${naturalLine(schedule.natural, now())}`,
-      };
+      if (typeof action !== 'string' || !Object.hasOwn(actions, action)) {
+        return withPlans(schedule, '请选择 `action`：`check`、`schedule`、`cancel`、`lock` 或 `unlock`。');
+      }
+      const { required, optional } = actions[action];
+      const allowed = ['action', ...required, ...optional];
+      const extra = Object.keys(input).find(field => !allowed.includes(field));
+      if (extra !== undefined) return withPlans(schedule, `\`${action}\` 不接受字段 \`${extra}\`。`);
+      for (const field of required) {
+        if (typeof input[field] !== 'string' || !input[field].trim()) {
+          return withPlans(schedule, `\`${action}\` 需要非空的 \`${field}\`。`);
+        }
+      }
+      if (Object.hasOwn(input, 'reason') && typeof input.reason !== 'string') {
+        return withPlans(schedule, '`reason` 必须是字符串。');
+      }
+
+      if (action === 'check') {
+        const result = withPlans(schedule, manualLine(schedule.manual, schedule.lastCancelled, schedule.lastWokeAt));
+        return { ...result, summary: `${result.summary}\n${naturalLine(schedule.natural, now())}` };
+      }
+      if (action === 'cancel') {
+        if (!schedule.manual.plannedWakes.some(plan => plan.id === input.id)) {
+          return withPlans(schedule, '没有找到这个 ID 对应的主动唤醒，未取消任何安排。');
+        }
+        runner.cancelWake(input.id, 'tool');
+        return withPlans(readSchedule(runner, now), '那个主动唤醒已经取消。');
+      }
+      if (action === 'unlock') {
+        runner.setNaturalLock(null);
+        return withPlans(readSchedule(runner, now), '自然唤醒的锁解开了。');
+      }
+
+      const current = now();
+      const at = parseFutureTime(input.time, current);
+      if (at === null) {
+        return withPlans(schedule, '时间无效或已过去。请用正时长、本机时钟、本机日期和时间，或带时区的 ISO 时间。');
+      }
+      if (action === 'lock') {
+        runner.setNaturalLock(at);
+        const tail = schedule.natural.enabled === false ? '自然唤醒开关本来就关着，锁是多余的。' : '';
+        return withPlans(readSchedule(runner, now), `自然唤醒锁到 ${clockText(at)}（${gapText(at, current)}），这段时间不会自己醒来。${tail}`);
+      }
+      if (schedule.manual.count >= MAX_PLANNED) {
+        return withPlans(schedule, `主动唤醒安排已达上限（${MAX_PLANNED} 个），本次没有新增。请先取消不再需要的安排。`);
+      }
+      const existingIds = new Set(schedule.manual.plannedWakes.map(plan => plan.id));
+      runner.planWake({ at, reason: input.reason?.trim().slice(0, 200) ?? '' });
+      const after = readSchedule(runner, now);
+      const added = after.manual.plannedWakes.find(plan => !existingIds.has(plan.id));
+      if (!added) return withPlans(after, '没有新增主动唤醒安排。');
+      const tail = after.manual.enabled ? '' : '主动唤醒开关关着：这条排进去也不会触发。';
+      return { ...withPlans(after, `主动唤醒定在 ${clockText(at)}（${gapText(at, current)}）[id: ${added.id}]。${tail}`), id: added.id };
     },
   }];
 }

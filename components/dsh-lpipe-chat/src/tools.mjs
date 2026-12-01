@@ -195,7 +195,7 @@ export function createChatTools({ getConfig, update, channels, store, getAttachm
         properties: {
           channel: { type: 'string', enum: ['weixin', 'qq'] },
           action: { type: 'string', enum: ['begin', 'status', 'code', 'cancel'], description: 'Defaults to status.' },
-          code: { type: 'string', description: 'Pairing code for WeChat.' },
+          code: { type: 'string', description: 'WeChat pairing code. Required for the code action.' },
         },
         required: ['channel'],
       },
@@ -203,7 +203,7 @@ export function createChatTools({ getConfig, update, channels, store, getAttachm
       async execute(args) {
         const channel = args.channel === 'qq' ? 'qq' : 'weixin';
         const adapter = channels[channel];
-        const action = args?.action ?? 'status';
+        const action = args.action === '' ? 'status' : args.action ?? 'status';
         if (action === 'begin') {
           const started = await adapter.startLogin();
           const state = adapter.loginState?.() ?? null;
@@ -220,7 +220,10 @@ export function createChatTools({ getConfig, update, channels, store, getAttachm
           };
         }
         if (action === 'code') {
-          const accepted = adapter.submitVerifyCode(args?.code ?? '');
+          if (typeof args.code !== 'string' || !args.code.trim()) {
+            return { accepted: false, summary: '请输入微信配对码。' };
+          }
+          const accepted = adapter.submitVerifyCode(args.code);
           return { accepted, summary: accepted ? '配对码已提交。' : '当前没有等待配对码的登录。' };
         }
         if (action === 'cancel') {

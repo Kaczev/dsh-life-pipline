@@ -70,7 +70,9 @@ test('new tools route all existing views and keep account status read-only',asyn
     assert.equal(result.items.length,1);
   }
   assert.equal((await browse.execute({video:id,page:2})).items.length,0);
-  for(const [action,extra,expected] of [[undefined,{},'video'],['comments',{root:'999'},'comments'],['subtitles',{from:3},'subtitles'],['storyboard',{to:10},'storyboard'],['index',{part:'all'},'index'],['danmaku',{part:2},'danmaku']]) {
+  await video.execute(Object.freeze({video:id,action:'',root:'',part:''}));
+  assert.deepEqual(calls.at(-1).slice(0,2),['video',{video:id}]);
+  for(const [action,extra,expected] of [[undefined,{},'video'],['comments',{root:'999'},'comments'],['subtitles',{from:0},'subtitles'],['storyboard',{to:10},'storyboard'],['index',{part:'all'},'index'],['danmaku',{part:2},'danmaku']]) {
     assert.equal((await video.execute({video:id,action,...extra})).name,expected);
     assert.deepEqual(calls.at(-1)[1],{video:id,...extra});
   }
