@@ -9,7 +9,7 @@ const SCENE_LIMITS = { maxScenes: 32, staleAfterDays: 3650, maxEntries: 32, maxT
 const entryTypes = ['recollection', 'thought'];
 const timeValid = value => typeof value === 'string' && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value);
 const capacity = (group, kind) => kind === 'thought' ? group.maxThoughts : group.maxEntries;
-const validName = name => typeof name === 'string' && name.length <= 32 && /^[a-z]+(?:-[a-z]+)*$/.test(name);
+const validName = name => typeof name === 'string' && name.length <= 32 && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name);
 const recordLabels = { add: 'addRecollection', edit: 'editRecollection', remove: 'removeRecollection', removeAction: 'removeSettingAction', confirm: 'confirmRecollection', enable: 'enableRecollections', configured: 'savedRecollectionsConfig', saved: 'savedRecollection', removed: 'removedRecollection' };
 const sceneLabels = { add: 'addScene', edit: 'editScene', remove: 'removeScene', removeAction: 'removeSettingAction', confirm: 'confirmScene', saved: 'savedScene', removed: 'removedScene' };
 const LIMITS = { maxEntries: 32, maxTextLength: 500 };
@@ -65,7 +65,25 @@ const STYLES = `
 .lpipe-memory .memory-switch::before { content: ''; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: var(--memory-on-accent); }
 .lpipe-memory .memory-switch:checked { background: var(--memory-fill); border-color: var(--memory-accent); }
 .lpipe-memory .memory-switch:checked::before { transform: translateX(16px); }
-.lpipe-memory .memory-switch:disabled { opacity: .55; cursor: not-allowed; }
+.lpipe-memory .memory-switch:is(:disabled,[aria-disabled=true]) { opacity: .55; cursor: not-allowed; }
+.lpipe-memory .memory-headroom-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; row-gap: 0; }
+.lpipe-memory .memory-headroom-label { display: flex; align-items: center; gap: 4px; }
+.lpipe-memory .memory-help-button { display: grid; place-items: center; width: 36px; height: 36px; flex: none; padding: 0; color: var(--memory-muted); }
+.lpipe-memory .memory-help-button span { display: grid; place-items: center; width: 16px; height: 16px; border: 1px solid currentColor; border-radius: 50%; font-weight: 650; line-height: 1; }
+.lpipe-memory .memory-help-button[aria-expanded=true] { background: var(--memory-wash); color: var(--memory-accent); }
+.lpipe-memory .memory-headroom-toggle { position: relative; display: grid; place-items: center; width: 48px; height: 36px; }
+.lpipe-memory .memory-headroom-toggle input { position: absolute; inset: 0; z-index: 1; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+.lpipe-memory .memory-headroom-toggle input:focus-visible + .memory-switch { outline: 2px solid var(--memory-accent); outline-offset: 2px; }
+.lpipe-memory .memory-headroom-toggle input[aria-disabled=true] { cursor: not-allowed; }
+.lpipe-memory .memory-headroom-toggle input[aria-disabled=true] + .memory-switch { opacity: .55; }
+.lpipe-memory .memory-headroom-toggle input:checked + .memory-switch { background: var(--memory-fill); border-color: var(--memory-accent); }
+.lpipe-memory .memory-headroom-toggle input:checked + .memory-switch::before { transform: translateX(16px); }
+.lpipe-memory .memory-headroom-help { grid-column: 1 / -1; margin-top: 4px; padding-top: 8px; border-top: 1px solid var(--memory-border); }
+.lpipe-memory .memory-headroom-help p { margin: 0; overflow-wrap: anywhere; }
+.lpipe-memory .memory-headroom-help p + p { margin-top: 6px; }
+.lpipe-memory .memory-headroom-help dl { max-width: 260px; margin: 4px 0 0; font-variant-numeric: tabular-nums; }
+.lpipe-memory .memory-headroom-help dl div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 8px; }
+.lpipe-memory .memory-headroom-help dd { margin: 0; font-weight: 650; }
 .lpipe-memory .memory-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 160px), 1fr)); gap: 8px 10px; }
 .lpipe-memory .memory-recollection-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: end; }
 .lpipe-memory .memory-review-card { margin-bottom: 8px; }
@@ -181,6 +199,7 @@ function stateOf(reply) {
   if (reply?.ok !== true) return null;
   const state = reply.state;
   if (typeof state?.allSessions !== 'boolean' || typeof state.review?.enabled !== 'boolean' || !timeValid(state.review.time)) return null;
+  if (Object.hasOwn(state, 'modelTextHeadroom') && typeof state.modelTextHeadroom !== 'boolean') return null;
   for (const kind of KINDS) {
     if (typeof state.sharedLists?.[kind] !== 'boolean') return null;
     const group = state[kind];
@@ -259,6 +278,7 @@ function MemoryPanel({ rpcCall, locale, t }) {
   const [pending, setPending] = React.useState(null);
   const [notice, setNotice] = React.useState(null);
   const [scopeFeedback, setScopeFeedback] = React.useState(null);
+  const [headroomHelpOpen, setHeadroomHelpOpen] = React.useState(false);
   const [optionIssues, setOptionIssues] = React.useState({});
   const [editing, setEditing] = React.useState(null);
   const [body, setBody] = React.useState('');
@@ -349,7 +369,7 @@ function MemoryPanel({ rpcCall, locale, t }) {
   const close = () => { if (!write.current) setEditing(null); };
   const retryLoad = () => {
     setEditing(null);
-    if (uncertain === 'scope') scopeRecovery.current ??= { state, drafts };
+    if (typeof uncertain === 'string') scopeRecovery.current ??= { state, drafts };
     else setUncertain(false);
     setState(null);
     setDrafts(null);
@@ -362,29 +382,45 @@ function MemoryPanel({ rpcCall, locale, t }) {
 
   async function setScope(key, enabled, time) {
     if (write.current || uncertain) return;
-    const master = key === 'allSessions', review = key === 'review';
-    if (review && (!timeValid(time) || (enabled === state.review.enabled && time === state.review.time))) return;
-    if (!review && !master && !state.allSessions) return;
-    if (!review && enabled === (master ? state.allSessions : state.sharedLists[key])) return;
+    let method = 'memory.setScope', payload = enabled, matches;
+    if (key === 'review') {
+      if (!timeValid(time)) return;
+      method = 'memory.setReview';
+      payload = { enabled, time };
+      matches = next => next.review.enabled === enabled && next.review.time === time;
+    } else if (key === 'modelTextHeadroom') {
+      if ((state.modelTextHeadroom ?? true) === enabled) return;
+      method = 'memory.setModelTextHeadroom';
+      matches = next => next.modelTextHeadroom === enabled;
+    } else if (key === 'allSessions') {
+      matches = next => next.allSessions === enabled;
+    } else {
+      if (!state.allSessions) return;
+      payload = { kind: key, enabled };
+      matches = next => next.sharedLists[key] === enabled;
+    }
+    if (matches(state)) return;
     const request = new AbortController();
     write.current = request;
     setPending({ scope: key });
     setScopeFeedback(null);
+    const markUncertain = () => setUncertain(key === 'modelTextHeadroom' ? key : 'scope');
     try {
-      const reply = await rpcCall(review ? 'memory.setReview' : 'memory.setScope', review ? { enabled, time } : master ? enabled : { kind: key, enabled }, request.signal);
+      const reply = await rpcCall(method, payload, request.signal);
       if (!mounted.current || request.signal.aborted) return;
       const failure = mutationProblem(reply);
       if (failure) {
-        if (failure.uncertain) setUncertain('scope');
+        if (failure.uncertain) markUncertain();
         else setScopeFeedback({ key, issue: failure.issue });
         return;
       }
       const next = stateOf(reply);
-      if (!next || (review ? next.review.enabled !== enabled || next.review.time !== time : (master ? next.allSessions : next.sharedLists[key]) !== enabled)) throw new Error('Invalid memory scope');
+      if (!next || !matches(next)) throw new Error('Invalid memory scope');
       setState(next);
       setDrafts(previous => rebaseDrafts(previous, state, next));
+      if (key === 'modelTextHeadroom') setScopeFeedback({ key, saved: enabled ? 'headroomOn' : 'headroomOff' });
     } catch {
-      if (mounted.current && !request.signal.aborted) setUncertain('scope');
+      if (mounted.current && !request.signal.aborted) markUncertain();
     } finally {
       if (write.current === request) write.current = null;
       if (mounted.current && !request.signal.aborted) setPending(null);
@@ -487,6 +523,43 @@ function MemoryPanel({ rpcCall, locale, t }) {
         })),
       h('p', { role: 'status', className: 'memory-note' }, saving ? t('saving') : null),
       errorView(scopeFeedback?.key === key && scopeFeedback.issue));
+  };
+  const reloadAfterUncertainWrite = () => h('div', null,
+    h('p', { role: 'alert', className: 'memory-error' }, t('saveFailed')),
+    button(t('reloadMemory'), { onClick: retryLoad }));
+  const headroomRow = () => {
+    const key = 'modelTextHeadroom', id = `${uid}-headroom`;
+    const saving = pending?.scope === key;
+    const checked = state.modelTextHeadroom ?? true;
+    const feedback = scopeFeedback?.key === key ? scopeFeedback : null;
+    return h('div', { id, className: 'memory-scope' },
+      h('div', { className: 'memory-switch-row memory-headroom-row' },
+        h('div', null,
+          h('div', { className: 'memory-headroom-label' },
+            h('label', { id: `${id}-label`, htmlFor: `${id}-switch`, className: 'memory-switch-label' }, t(key)),
+            button(h('span', { 'aria-hidden': true }, '?'), {
+              className: 'memory-help-button', 'aria-label': t('headroomHelpLabel'),
+              'aria-expanded': headroomHelpOpen, 'aria-controls': `${id}-help`,
+              onClick: () => setHeadroomHelpOpen(open => !open),
+            })),
+          h('span', { id: `${id}-hint`, className: 'memory-note memory-switch-hint' }, t('headroomHint'))),
+        h('span', { className: 'memory-headroom-toggle' },
+          h('input', { id: `${id}-switch`, type: 'checkbox', role: 'switch',
+            'aria-labelledby': `${id}-label`, 'aria-describedby': `${id}-hint`, 'aria-disabled': locked, checked,
+            onClick: event => { if (locked || write.current) event.preventDefault(); },
+            onChange: event => void setScope(key, event.currentTarget.checked),
+          }),
+          h('span', { className: 'memory-switch', 'aria-hidden': true })),
+        h('div', { id: `${id}-help`, className: 'memory-headroom-help', hidden: !headroomHelpOpen },
+          h('p', null, t('headroomExplanation')),
+          h('p', null, t('headroomAppliesTo')),
+          h('p', { id: `${id}-example`, className: 'memory-note' }, t('headroomExample')),
+          h('dl', { 'aria-labelledby': `${id}-example` },
+            h('div', null, h('dt', null, t('headroomConfiguredLimit')), h('dd', null, t('headroomCharacters', { limit: 160 }))),
+            h('div', null, h('dt', null, t('headroomModelLimit')), h('dd', { 'aria-live': 'polite' }, t('headroomCharacters', { limit: checked ? 144 : 160 })))))),
+      h('p', { role: 'status', className: 'memory-note' }, saving ? t('saving') : feedback?.saved ? t(feedback.saved) : null),
+      errorView(feedback?.issue),
+      uncertain === key && reloadAfterUncertainWrite());
   };
   const showScenes = (section, feedback) => {
     const scene = section.scenes.find(row => row.scene === browsed) ?? section.scenes[0];
@@ -596,9 +669,10 @@ function MemoryPanel({ rpcCall, locale, t }) {
       errorView(scopeFeedback?.key === 'review' && scopeFeedback.issue)),
     h('div', { className: 'memory-card' }, state && drafts ? h(React.Fragment, null,
       scopeRow('allSessions', 'allSessions', 'scopeHint', state.allSessions, false),
+      headroomRow(),
       h('div', { role: 'tablist', className: 'memory-tabs', 'aria-label': t('types') }, KINDS.map(tab)),
       KINDS.map(showPanel),
-      uncertain && !editing && h('div', null, h('p', { role: 'alert', className: 'memory-error' }, t('saveFailed')), button(t('reloadMemory'), { onClick: retryLoad })),
+      uncertain && uncertain !== 'modelTextHeadroom' && !editing && reloadAfterUncertainWrite(),
       renderDialog()) : loadIssue ? h('div', null, errorView(loadIssue), button(t('retry'), { onClick: retryLoad }))
       : h('p', { className: 'memory-note', role: 'status' }, t('loading'))));
 }

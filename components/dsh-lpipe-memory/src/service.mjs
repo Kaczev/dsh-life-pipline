@@ -1,6 +1,8 @@
-import { applyToolMutation, applyUiMutation, MemoryError, validateScopeInput, validateToolInput, validateUiInput } from './store.mjs';
-
-import { applySceneMutation, applyRecollectionMutation, validateSceneInput, validateRecollectionInput, readScene, configureReview, nextReviewAt } from './store.mjs';
+import {
+  applyToolMutation, applyUiMutation, MemoryError, validateScopeInput, validateToolInput, validateUiInput,
+  applySceneMutation, applyRecollectionMutation, validateSceneInput, validateRecollectionInput, readScene, configureReview, nextReviewAt,
+  DEFAULT_MODEL_TEXT_HEADROOM, MEMORY_DEFAULTS,
+} from './store.mjs';
 
 const BUSINESS_ERRORS = new Set(['entry_limit', 'text_limit', 'reserved_id', 'not_found', 'id_exhausted', 'empty_text']);
 const unavailable = () => ({ ok: false, code: 'not_available', message: 'This memory tool is not enabled for this session.' });
@@ -13,6 +15,17 @@ function failure(error, warn) {
   }
   warn(error);
   return { ok: false, code: 'store_io', message: 'Memory could not be accessed.' };
+}
+
+const displayedLimit = (limit, headroom) => headroom ? Math.max(1, Math.floor(limit * 9 / 10)) : limit;
+
+function toolFailure(error, warn, state) {
+  if (error instanceof MemoryError && error.code === 'text_limit') {
+    const { code, field } = error;
+    const limit = displayedLimit(error.limit, state.modelTextHeadroom);
+    return { ok: false, code, field, limit, message: `Shorten the ${field} to ${limit} characters or fewer.` };
+  }
+  return failure(error, warn);
 }
 
 export function createMemoryService({ opened, allowedInState, warn = () => {} }) {
@@ -28,9 +41,14 @@ export function createMemoryService({ opened, allowedInState, warn = () => {} })
   };
   const withWishes = (kind, state, result) => kind === 'wishes'
     ? { ...result, wishes: state.wishes.entries.map(entry => ({ ...entry })) } : result;
-  const publicState = ({ allSessions, sharedLists, wishes, settings, review, recollections: { selections: _private, ...recollections } }) => ({ allSessions, sharedLists, wishes, settings, review, recollections });
+  const publicState = ({ allSessions, sharedLists, modelTextHeadroom, wishes, settings, review, recollections: { selections: _private, ...recollections } }) => ({ allSessions, sharedLists, modelTextHeadroom, wishes, settings, review, recollections });
   return {
     allowed, async readCurrent() { await ready; return current(); },
+    modelTextLimit(kind, field = 'maxTextLength') {
+      let state;
+      try { state = current(); } catch { /* Tools are hidden when the store is unavailable. */ }
+      return displayedLimit((state?.[kind] ?? MEMORY_DEFAULTS[kind])[field], state?.modelTextHeadroom ?? DEFAULT_MODEL_TEXT_HEADROOM);
+    },
     async advanceReview(due, now) {
       const value = await ready;
       return value.transact(state => {
@@ -61,7 +79,7 @@ export function createMemoryService({ opened, allowedInState, warn = () => {} })
             });
           } catch (error) {
             if (!(error instanceof MemoryError) || !BUSINESS_ERRORS.has(error.code)) throw error;
-            return withWishes(kind, state, failure(error, warn));
+            return withWishes(kind, state, toolFailure(error, warn, state));
           }
         });
       } catch (error) {
@@ -79,9 +97,15 @@ export function createMemoryService({ opened, allowedInState, warn = () => {} })
           const state = value.read();
           return eligible(state) ? { ok: true, ...readScene(state, input.scene) } : unavailable();
         }
-        return await value.transact(state => eligible(state)
-          ? { ok: true, ...(scene ? applySceneMutation : applyRecollectionMutation)(state, input, subject.session.id) }
-          : unavailable());
+        return await value.transact(state => {
+          if (!eligible(state)) return unavailable();
+          try {
+            return { ok: true, ...(scene ? applySceneMutation : applyRecollectionMutation)(state, input, subject.session.id) };
+          } catch (error) {
+            if (!(error instanceof MemoryError) || error.code !== 'text_limit') throw error;
+            return toolFailure(error, warn, state);
+          }
+        });
       } catch (error) { return failure(error, warn); }
     },
     async rpc(method, payload) {
@@ -100,14 +124,15 @@ export function createMemoryService({ opened, allowedInState, warn = () => {} })
             return { ok: true, state: publicState(state) };
           });
         }
-        if (method === 'memory.mutate' || method === 'memory.setScope') {
-          const setScope = method === 'memory.setScope';
-          if (setScope) validateScopeInput(payload);
-          else validateUiInput(payload);
+        if (method === 'memory.mutate' || method === 'memory.setScope' || method === 'memory.setModelTextHeadroom') {
+          if (method === 'memory.setScope') validateScopeInput(payload);
+          else if (method === 'memory.mutate') validateUiInput(payload);
+          else if (typeof payload !== 'boolean') return invalid('Expected a boolean for model text headroom.');
           const value = await ready;
           return await value.transact(state => {
             if (!live) return { ok: false, code: 'store_closed', message: 'Memory is closed.' };
-            if (!setScope) applyUiMutation(state, payload);
+            if (method === 'memory.mutate') applyUiMutation(state, payload);
+            else if (method === 'memory.setModelTextHeadroom') state.modelTextHeadroom = payload;
             else if (typeof payload === 'boolean') state.allSessions = payload;
             else state.sharedLists[payload.kind] = payload.enabled;
             return { ok: true, state: publicState(state) };

@@ -1,32 +1,21 @@
 import { renderEntries } from './model-list.mjs';
-import { MEMORY_ID_PATTERN } from './store.mjs';
 
-const idField = description => ({ type: 'string', minLength: 1, maxLength: 32, pattern: MEMORY_ID_PATTERN, description });
-const branch = (properties, required = []) => ({
-  type: 'object', additionalProperties: false, properties, ...(required.length ? { required } : {}),
-});
-
-export function parameters(kind) {
-  const wish = kind === 'wishes';
+function parameters(kind, limit) {
+  // Both the Native schema and the PTC SDK use this shape; the store checks field combinations.
   return {
     type: 'object',
-    oneOf: [
-      ...(wish ? [branch({})] : []),
-      branch({
-        action: { const: 'update', description: wish ? 'Create an entry or replace its text.' : 'Create a setting or replace its text.' },
-        id: idField(wish ? 'Use the exact ID of the entry to replace. For a new entry, choose a short kebab-case ID without the reserved ui- prefix.' : 'Exact ID of an existing setting, or a short, descriptive kebab-case ID for a new one. The `ui-` prefix is reserved for IDs assigned by the settings page.'),
-        text: { type: 'string', minLength: 1, maxLength: 500, description: wish ? 'The full text to store, not a description of the edit. The configured length limit may be lower than the schema maximum.' : 'Full text to store, not editing instructions. The configured length limit may be lower than the schema maximum.' },
-      }, ['action', 'id', 'text']),
-      branch({
-        action: { const: 'remove', description: wish ? 'Delete an entry.' : 'Delete a setting.' },
-        id: idField(wish ? 'The exact ID of the entry to delete, including its ui- prefix if present.' : 'Exact ID of the setting to delete, including its `ui-` prefix if present.'),
-      }, ['action', 'id']),
-    ],
+    additionalProperties: false,
+    ...(kind === 'settings' ? { required: ['action', 'id'] } : {}),
+    properties: {
+      action: { type: 'string', enum: ['update', 'remove'], description: 'Operation to perform.' },
+      id: { type: 'string', description: 'Exact ID of an existing entry, or a new lowercase alphanumeric ID with optional single hyphens, up to 32 characters. The `ui-` prefix is reserved for IDs assigned by the settings page.' },
+      text: { type: 'string', description: `Full entry text. Limit: ${limit} characters.` },
+    },
   };
 }
 
 const toolInfo = {
-  wishes: ['memory_wish', 'Call with no arguments to read the current wish list. Use update to add or replace an entry, or remove to delete one. Each successful call returns the current list.'],
+  wishes: ['memory_wish', 'Call with no arguments to read the current wish list. To add or replace an entry, pass `action: "update"` with `id` and `text`. To delete an entry, pass `action: "remove"` with `id`. Each successful call returns the current list.'],
   settings: ['memory_setting', 'Read the current settings from context. To create or replace a setting, pass `action: "update"` with `id` and `text`. To delete a setting, pass `action: "remove"` with `id`.'],
 };
 
@@ -51,7 +40,9 @@ function renderResult(kind, result) {
 export function createMemoryTool(kind, service) {
   const [name, description] = toolInfo[kind];
   return {
-    name, description, parameters: parameters(kind),
+    name, description,
+    // The host projects this schema when describing the tool to the model.
+    get parameters() { return parameters(kind, service.modelTextLimit(kind)); },
     output: {
       schema: { type: 'object', properties: { ok: { type: 'boolean' } }, required: ['ok'] },
       render: (_input, result) => [{ type: 'text', text: renderResult(kind, result) }],

@@ -68,12 +68,12 @@ test('tool and UI shapes are exact; only the wish tool accepts a read', () => {
   assert.throws(() => validateToolInput('settings', empty), isError('invalid_input'));
   assert.throws(() => applyToolMutation(createMemoryState(), 'wishes', empty), isError('invalid_input'));
   for (const invalid of [null, [], { id: 'foo' }, update('A', 'x'), update('a\n', 'x'), update('a--b', 'x'),
-    update('a'.repeat(33), 'x'), update('a', ''), update('a', '😀'.repeat(501)), { ...remove('foo'), text: 'x' },
+    update('a'.repeat(33), 'x'), update('a', ''), { ...remove('foo'), text: 'x' },
     { action: 'updat', id: 'foo', text: 'x' }, JSON.parse('{"__proto__":1}')]) {
     assert.throws(() => validateToolInput('wishes', invalid), isError('invalid_input'));
   }
-  const max = update('a'.repeat(32), '😀'.repeat(500));
-  assert.equal(validateToolInput('settings', max), max);
+  const long = update('2'.repeat(32), '😀'.repeat(501));
+  assert.equal(validateToolInput('settings', long), long);
   const valid = config('wishes', false, 32, 500);
   assert.equal(validateUiInput(valid), valid);
   for (const invalid of [config('bad', false, 32, 500), config('wishes', 'false', 32, 500),
@@ -86,7 +86,7 @@ test('tool and UI shapes are exact; only the wish tool accepts a read', () => {
 test('pure mutations enforce per-kind limits, normalize Unicode text and preserve entry IDs', () => {
   const state = createMemoryState(storeId);
   assert.deepEqual(state, {
-    version: 5, review: initialReview, storeId, nextUiId: 1, allSessions: false, sharedLists: { wishes: false, settings: true, recollections: false },
+    version: 6, modelTextHeadroom: true, review: initialReview, storeId, nextUiId: 1, allSessions: false, sharedLists: { wishes: false, settings: true, recollections: false },
     recollections: initialRecollections,
     wishes: { enabled: true, maxEntries: 8, maxTextLength: 120, entries: [] },
     settings: { enabled: true, maxEntries: 12, maxTextLength: 160, entries: [] },
@@ -125,7 +125,7 @@ test('both v1 formats migrate lazily, preserving existing sharing, list configur
     await writeFile(f.file, source);
     const store = await f.open();
     const allSessions = scope.allSessions ?? false;
-    const expected = { ...legacy, version: 5, review: initialReview, allSessions, sharedLists: { wishes: allSessions, settings: true, recollections: false }, recollections: initialRecollections };
+    const expected = { ...legacy, version: 6, modelTextHeadroom: true, review: initialReview, allSessions, sharedLists: { wishes: allSessions, settings: true, recollections: false }, recollections: initialRecollections };
     assert.deepEqual(store.read(), expected);
     assert.equal(await readFile(f.file, 'utf8'), source);
     await store.transact(draft => { draft.sharedLists.settings = false; });
@@ -140,12 +140,12 @@ test('both v1 formats migrate lazily, preserving existing sharing, list configur
 
 test('v2 preserves per-list sharing and entries without rewriting on read', async t => {
   const f = await fixture(t); await mkdir(f.dir);
-  const { recollections, review, ...v2 } = createMemoryState(storeId);
+  const { recollections, review, modelTextHeadroom, ...v2 } = createMemoryState(storeId);
   v2.version = 2; v2.sharedLists = { wishes: true, settings: false }; v2.allSessions = true;
   v2.settings.entries.push({ id: 'existing', text: 'old' });
   const bytes = JSON.stringify(v2); await writeFile(f.file, bytes);
   const store = await f.open();
-  assert.deepEqual(store.read(), { ...v2, version: 5, review: initialReview, sharedLists: { ...v2.sharedLists, recollections: false }, recollections });
+  assert.deepEqual(store.read(), { ...v2, version: 6, modelTextHeadroom, review: initialReview, sharedLists: { ...v2.sharedLists, recollections: false }, recollections });
   assert.equal(await readFile(f.file, 'utf8'), bytes);
 });
 
@@ -155,7 +155,7 @@ test('v3 keeps original IDs and selections; persists the migration baseline alon
   applySceneMutation(state, { scene: 'old', description: 'Old scene', select: true }, 'main');
   applyRecollectionMutation(state, { id: 'old-note', text: 'Original' }, 'main');
   delete state.recollections.staleAfterDays; delete state.recollections.scenes[0].createdAt; delete state.recollections.scenes[0].loadedAt;
-  delete state.review; delete state.recollections.maxThoughts; state.version = 3;
+  delete state.review; delete state.modelTextHeadroom; delete state.recollections.maxThoughts; state.version = 3;
   delete state.recollections.scenes[0].entries[0].kind;
   const original = JSON.stringify(state); await writeFile(f.file, original);
   const store = await f.open();
@@ -174,7 +174,7 @@ test('v3 keeps original IDs and selections; persists the migration baseline alon
 test('v4 scene migration uses first-open time once and rejects unexpected legacy fields without rewriting', async t => {
   const f = await fixture(t); await mkdir(f.dir);
   const state = createMemoryState(storeId), group = state.recollections;
-  state.version = 4; delete group.staleAfterDays;
+  state.version = 4; delete state.modelTextHeadroom; delete group.staleAfterDays;
   group.scenes.push({ scene: 'old', description: 'Old scene', entries: [{ id: 'idea', text: 'Keep', kind: 'thought' }] });
   group.selections.push({ sessionId: 'other', scene: 'old' });
   for (const version of [3, 4]) {
@@ -197,6 +197,27 @@ test('v4 scene migration uses first-open time once and rejects unexpected legacy
   assert.equal(currentScene(migrated, 'other'), 'old');
   await store.close();
   assert.deepEqual((await f.open()).read(), migrated);
+});
+
+test('v5 opts into headroom without rewriting existing data; opting out survives reopening', async t => {
+  const f = await fixture(t); await mkdir(f.dir);
+  const { modelTextHeadroom, ...v5 } = createMemoryState(storeId);
+  v5.version = 5;
+  applySceneMutation(v5, { scene: 'books', description: 'Reading', select: true }, 'main');
+  applyRecollectionMutation(v5, { id: 'keep', text: 'Original', kind: 'thought' }, 'main');
+  applyToolMutation(v5, 'settings', update('stable', 'User setting'));
+  const bytes = JSON.stringify(v5);
+  await writeFile(f.file, bytes);
+  const store = await f.open();
+  const expected = { ...v5, version: 6, modelTextHeadroom };
+  assert.deepEqual(store.read(), expected);
+  assert.equal(await readFile(f.file, 'utf8'), bytes);
+  await store.transact(state => { state.modelTextHeadroom = false; });
+  await store.close();
+  assert.deepEqual((await f.open()).read(), { ...expected, modelTextHeadroom: false });
+  for (const modelTextHeadroom of [null, 0, 'false', undefined]) {
+    assert.throws(() => validateMemoryState({ ...expected, modelTextHeadroom }), isError('store_corrupt'));
+  }
 });
 
 test('only selection refreshes the load timestamp; exit is session-local and non-destructive', t => {
@@ -313,7 +334,12 @@ test('recollection settings enforce every capacity without truncating; UI editin
 });
 
 test('scene and entry tools reject invalid names and contradictory actions', () => {
-  for (const bad of ['a-2','A','a--b','x\n','a'.repeat(33),'__proto__']) {
+  for (const valid of ['2d-art', 'a-2', '0', 'a'.repeat(32)]) {
+    assert.equal(validateSceneInput({ scene: valid }).scene, valid);
+    assert.equal(validateRecollectionInput({ id: valid, text: 'x' }).id, valid);
+    assert.equal(validateToolInput('wishes', update(valid, 'x')).id, valid);
+  }
+  for (const bad of ['A', 'a--b', '-a', 'a-', 'x\n', 'a'.repeat(33), '__proto__', '２d']) {
     assert.throws(() => validateSceneInput({scene:bad}), isError('invalid_input'));
     assert.throws(() => validateRecollectionInput({id:bad,text:'x'}), isError('invalid_input'));
   }
@@ -416,7 +442,7 @@ test('recovery discards only uncommitted temporary files and fails closed when c
   await reopened.close();
   const valid = JSON.stringify(createMemoryState(storeId));
   for (const [invalid, code] of [[Buffer.from([0xff]), 'store_corrupt'], ['{', 'store_corrupt'],
-    [JSON.stringify({ ...createMemoryState(storeId), version: 6 }), 'store_version'],
+    [JSON.stringify({ ...createMemoryState(storeId), version: 7 }), 'store_version'],
     [JSON.stringify({ ...createMemoryState(storeId), nextUiId: 0 }), 'store_corrupt']]) {
     await writeFile(f.file, invalid); await writeFile(f.temp, valid);
     await assert.rejects(f.open(), isError(code));
@@ -501,5 +527,5 @@ test('unverifiable owners are left in place and empty interrupted locks can be a
   await assert.rejects(f.open(), isError('store_locked'));
   assert.deepEqual(await readdir(f.lock), ['unknown-owner']);
   await rm(join(f.lock, 'unknown-owner'), { recursive: true });
-  assert.equal((await f.open()).read().version, 5);
+  assert.equal((await f.open()).read().version, 6);
 });

@@ -3,17 +3,15 @@ import { lstat, mkdir, open, readdir, realpath, rename, rmdir, unlink } from 'no
 import { hostname } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 
-export const MEMORY_VERSION = 5;
+export const MEMORY_VERSION = 6;
 const flatKinds = ['wishes', 'settings'];
 export const MEMORY_KINDS = Object.freeze([...flatKinds, 'recollections']);
-export const RECOLLECTION_ID_PATTERN = '^[a-z]+(?:-[a-z]+)*(?![\\s\\S])';
-const recollectionName = new RegExp(RECOLLECTION_ID_PATTERN, 'u');
 export const MEMORY_DEFAULTS = Object.freeze({
   wishes: Object.freeze({ enabled: true, maxEntries: 8, maxTextLength: 120 }),
   settings: Object.freeze({ enabled: true, maxEntries: 12, maxTextLength: 160 }),
   recollections: Object.freeze({ enabled: true, maxScenes: 12, maxEntries: 8, maxThoughts: 4, maxDescriptionLength: 64, maxTextLength: 160, staleAfterDays: 30 }),
 });
-export const MEMORY_ID_PATTERN = '^[a-z][a-z0-9]*(?:-[a-z0-9]+)*(?![\\s\\S])';
+export const MEMORY_ID_PATTERN = '^[a-z0-9]+(?:-[a-z0-9]+)*(?![\\s\\S])';
 const idPattern = new RegExp(MEMORY_ID_PATTERN, 'u');
 const uiIdPattern = /^ui-([1-9][0-9]*)(?![\s\S])/;
 const uuidPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(?![\s\S])/i;
@@ -22,7 +20,9 @@ const legacyStateKeys = ['version', 'storeId', 'nextUiId', ...flatKinds];
 const legacyScopeKeys = [...legacyStateKeys, 'allSessions'];
 const v2Keys = [...legacyScopeKeys, 'sharedLists'];
 const v3Keys = [...v2Keys, 'recollections'];
-const stateKeys = [...v3Keys, 'review'];
+const v5Keys = [...v3Keys, 'review'];
+const stateKeys = [...v5Keys, 'modelTextHeadroom'];
+export const DEFAULT_MODEL_TEXT_HEADROOM = true;
 const newReview = () => ({ enabled: true, time: '04:00', nextReviewAt: nextReviewAt('04:00') });
 const validTime = value => typeof value === 'string' && value.length === 5 && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value);
 const validTimestamp = value => Number.isSafeInteger(value) && Number.isFinite(new Date(value).getTime());
@@ -51,6 +51,9 @@ const exact = (value, keys) => record(value) && Reflect.ownKeys(value).length ==
   keys.every((key) => Object.hasOwn(value, key));
 const inRange = (value, max) => Number.isSafeInteger(value) && value >= 1 && value <= max;
 const validId = (id) => typeof id === 'string' && id.length <= 32 && idPattern.test(id);
+function requireId(id, field) {
+  if (!validId(id)) throw invalid('Use 1 to 32 characters: lowercase ASCII letters and digits, with single hyphens between segments.', field);
+}
 const validKind = (kind) => MEMORY_KINDS.includes(kind);
 const length = (text) => Array.from(text).length;
 const normalize = (text) => text.replace(/\r\n?/g, '\n').trim();
@@ -91,6 +94,7 @@ export function createMemoryState(storeId = randomUUID()) {
     storeId,
     nextUiId: 1,
     allSessions: false,
+    modelTextHeadroom: DEFAULT_MODEL_TEXT_HEADROOM,
     sharedLists: defaultSharedLists(),
     ...Object.fromEntries(flatKinds.map((kind) => [kind, { ...MEMORY_DEFAULTS[kind], entries: [] }])),
     recollections: newRecollections(), review: newReview(),
@@ -102,7 +106,8 @@ export function validateMemoryState(state) {
     throw corrupt('Memory state has no valid version.');
   }
   if (state.version !== MEMORY_VERSION) throw new MemoryError('store_version', 'Memory state uses an unsupported version.');
-  if (!exact(state, stateKeys) || typeof state.allSessions !== 'boolean' || typeof state.storeId !== 'string' || !uuidPattern.test(state.storeId) ||
+  if (!exact(state, stateKeys) || typeof state.allSessions !== 'boolean' || typeof state.modelTextHeadroom !== 'boolean' ||
+      typeof state.storeId !== 'string' || !uuidPattern.test(state.storeId) ||
       !inRange(state.nextUiId, Number.MAX_SAFE_INTEGER)) throw corrupt('Memory state has invalid store metadata.');
   if (!exact(state.sharedLists, MEMORY_KINDS) || MEMORY_KINDS.some(kind => typeof state.sharedLists[kind] !== 'boolean')) {
     throw corrupt('Memory state has invalid shared-list preferences.');
@@ -140,13 +145,11 @@ export function validateToolInput(kind, input) {
   if (kind === 'wishes' && exact(input, [])) return input;
   if (!record(input)) throw invalid('Expected a memory tool input object.');
   if (input.action === 'update' && exact(input, ['action', 'id', 'text'])) {
-    if (typeof input.text !== 'string' || !input.text || length(input.text) > maxTextLength) {
-      throw invalid(`Text must contain 1 to ${maxTextLength} Unicode code points.`, 'text');
-    }
+    if (typeof input.text !== 'string' || !input.text) throw invalid('Expected nonempty text.', 'text');
   } else if (input.action !== 'remove' || !exact(input, ['action', 'id'])) {
     throw invalid('Expected exact update or remove parameters.', 'action');
   }
-  if (!validId(input.id)) throw invalid('Use a kebab-case ID of 1 to 32 characters.', 'id');
+  requireId(input.id, 'id');
   return input;
 }
 
@@ -175,7 +178,7 @@ export function validateUiInput(input) {
   } else if (input.action !== 'remove' || !exact(input, ['kind', 'action', 'id'])) {
     throw invalid('Expected exact configure, add, update, or remove parameters.', 'action');
   }
-  if (!validId(input.id)) throw invalid('Use a kebab-case ID of 1 to 32 characters.', 'id');
+  requireId(input.id, 'id');
   return input;
 }
 
@@ -250,11 +253,7 @@ const recollectionConfigKeys = Object.keys(MEMORY_DEFAULTS.recollections);
 const staleDays = 3650;
 const legacyRecollectionConfigKeys = recollectionConfigKeys.filter(key => key !== 'staleAfterDays');
 const legacySceneKeys = ['scene', 'description', 'entries'];
-const validName = value => typeof value === 'string' && value.length <= 32 && recollectionName.test(value);
 const validSession = value => typeof value === 'string' && value.trim().length > 0;
-const requireName = (value, field) => {
-  if (!validName(value)) throw invalid('Use lowercase English words joined by hyphens, up to 32 characters.', field);
-};
 const requireSession = sessionId => {
   if (!validSession(sessionId)) throw invalid('A session ID is required to select or edit the current scene.', 'sessionId');
 };
@@ -289,13 +288,13 @@ function validateRecollectionState(group) {
   if (!Array.isArray(group.scenes) || !Array.isArray(group.selections)) throw invalid('Invalid recollection lists.');
   const names = new Set(), sessions = new Set();
   for (const s of group.scenes) {
-    if (!exact(s, [...legacySceneKeys, 'createdAt', 'loadedAt']) || !validName(s.scene) || names.has(s.scene) ||
+    if (!exact(s, [...legacySceneKeys, 'createdAt', 'loadedAt']) || !validId(s.scene) || names.has(s.scene) ||
         !validTimestamp(s.createdAt) || (s.loadedAt !== null && !validTimestamp(s.loadedAt)) || !Array.isArray(s.entries) ||
         normalizedContent(s.description, group.maxDescriptionLength, 'description') !== s.description) throw invalid('Invalid scene.');
     names.add(s.scene);
     const ids = new Set();
     for (const e of s.entries) {
-      if (!exact(e, ['id', 'text', 'kind']) || !validEntryKind(e.kind) || !validName(e.id) || ids.has(e.id) || normalizedContent(e.text, group.maxTextLength, 'text') !== e.text) throw invalid('Invalid recollection entry.');
+      if (!exact(e, ['id', 'text', 'kind']) || !validEntryKind(e.kind) || !validId(e.id) || ids.has(e.id) || normalizedContent(e.text, group.maxTextLength, 'text') !== e.text) throw invalid('Invalid recollection entry.');
       ids.add(e.id);
     }
   }
@@ -308,18 +307,18 @@ function validateRecollectionState(group) {
 export function validateSceneInput(input) {
   if (exact(input, ['scene']) && input.scene === '') return input;
   if (![['scene'], ['scene','select'], ['scene','description'], ['scene','description','select'], ['scene','remove']].some(keys => exact(input, keys))) throw invalid('Invalid scene parameters.');
-  requireName(input.scene, 'scene');
-  if (Object.hasOwn(input, 'description')) normalizedContent(input.description, maxTextLength, 'description');
+  requireId(input.scene, 'scene');
+  if (Object.hasOwn(input, 'description') && typeof input.description !== 'string') throw invalid('Expected text.', 'description');
   for (const field of ['select', 'remove']) if (Object.hasOwn(input, field) && input[field] !== true) throw invalid('Expected true.', field);
   return input;
 }
 export function validateRecollectionInput(input) {
   if (exact(input, ['id', 'text']) || exact(input, ['id', 'text', 'kind'])) {
     if (Object.hasOwn(input, 'kind') && !validEntryKind(input.kind)) throw invalid('Unknown entry type.', 'kind');
-    normalizedContent(input.text, maxTextLength, 'text');
+    if (typeof input.text !== 'string') throw invalid('Expected text.', 'text');
   }
   else if (!exact(input, ['id', 'remove']) || input.remove !== true) throw invalid('Supply id and text, or id and remove: true.');
-  requireName(input.id, 'id');
+  requireId(input.id, 'id');
   return input;
 }
 const lookup = (state, name) => state.recollections.scenes.find(s => s.scene === name);
@@ -329,7 +328,7 @@ function existingScene(state, name) {
   return found;
 }
 export function readScene(state, name) {
-  requireName(name, 'scene');
+  requireId(name, 'scene');
   return structuredClone(existingScene(state, name));
 }
 export function currentScene(state, sessionId) {
@@ -410,7 +409,7 @@ function validateRecollectionUi(input) {
   }
   if (!fields || !exact(input, ['kind', 'action', ...fields])) throw invalid('Invalid recollection settings input.');
   if (fields.includes('config')) checkRecollectionConfig(input.config);
-  for (const field of ['scene','id']) if (fields.includes(field)) requireName(input[field], field);
+  for (const field of ['scene','id']) if (fields.includes(field)) requireId(input[field], field);
   for (const field of ['description','text']) if (fields.includes(field)) normalizedContent(input[field], maxTextLength, field);
   return input;
 }
@@ -563,14 +562,14 @@ async function loadState(file) {
   }
   if (state?.version === 2) {
     if (!exact(state, v2Keys) || !exact(state.sharedLists, flatKinds)) throw corrupt('Memory state has invalid v2 store metadata.');
-    state.version = MEMORY_VERSION;
+    state.version = 5;
     state.sharedLists.recollections = false;
     state.recollections = newRecollections();
     state.review = newReview();
   } else if (state?.version === 3 || state?.version === 4) {
     const v3 = state.version === 3, group = state.recollections;
     const keys = v3 ? legacyRecollectionConfigKeys.filter(key => key !== 'maxThoughts') : legacyRecollectionConfigKeys;
-    if (!exact(state, v3 ? v3Keys : stateKeys) || !exact(group, [...keys, 'scenes', 'selections']) || !Array.isArray(group.scenes)) {
+    if (!exact(state, v3 ? v3Keys : v5Keys) || !exact(group, [...keys, 'scenes', 'selections']) || !Array.isArray(group.scenes)) {
       throw corrupt(`Memory state has invalid v${state.version} metadata.`);
     }
     const migratedAt = Date.now();
@@ -588,7 +587,12 @@ async function loadState(file) {
       state.review = newReview();
     }
     group.staleAfterDays = MEMORY_DEFAULTS.recollections.staleAfterDays;
+    state.version = 5;
+  }
+  if (state?.version === 5) {
+    if (!exact(state, v5Keys)) throw corrupt('Memory state has invalid v5 store metadata.');
     state.version = MEMORY_VERSION;
+    state.modelTextHeadroom = DEFAULT_MODEL_TEXT_HEADROOM;
   }
   return { state: validateMemoryState(state), persistSceneEpoch };
 }

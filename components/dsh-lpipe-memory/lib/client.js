@@ -2,7 +2,7 @@ window.__ModuleLoader__.load({
   id: "dsh-lpipe-memory",
   factory: (require) => {
     const module = { exports: {} };
-    const MEMORY_LOCALES = {"en":{"title":"Memory Pipeline","allSessions":"Apply to all top-level conversations","mainOnly":"Lpipe main session only","scopeHint":"Choose which lists to share. With sharing off, all lists are limited to the Lpipe main session. Subagents are always excluded.","wishesScope":"Share the wish list","settingsScope":"Share the settings list","recollectionsScope":"Share the recollection list","recollections":"Recollections","enableRecollections":"Enable recollections","recollectionsHint":"Each scene holds recollections and thoughts. Sharing a scene shares both.","maxScenes":"Maximum scenes","maxSceneEntries":"Recollections per scene","maxDescriptionLength":"Characters per scene description","staleAfterDays":"Days before a scene is marked not loaded for a long time","countScenes":"{count} / {limit} scenes","countRecollections":"{count} / {limit} recollections","emptyScenes":"No scenes yet.","emptyRecollections":"No recollections in this scene.","browseScene":"Browse scene","sceneName":"Scene name","entryName":"Entry ID","sceneDescription":"Scene description","addScene":"Add scene","editScene":"Edit scene","removeScene":"Delete scene","addRecollection":"Add recollection","editRecollection":"Edit recollection","removeRecollection":"Delete recollection","confirmScene":"Delete the empty scene “{text}”?","confirmRecollection":"Delete recollection “{text}”?","invalidName":"Use lowercase English words separated by hyphens, up to 32 characters.","duplicateName":"That name is already in use.","nonemptyScene":"Remove the recollections before deleting this scene.","missingScene":"Scene not found.","missingRecord":"Item not found.","existingScenes":"Remove scenes before lowering this limit.","existingDescription":"Shorten the description of {scene} first.","existingSceneEntries":"The scene {scene} has too many recollections for this limit.","existingSceneText":"A recollection in {scene} exceeds this length.","savedRecollectionsConfig":"Recollection options saved.","savedScene":"Scene saved.","removedScene":"Scene deleted.","savedRecollection":"Entry saved.","removedRecollection":"Entry deleted.","listScopeHint":"Other top-level conversations can use this list when sharing is on. Turn it off to keep the list in the Lpipe main session.","scopeOffHint":"Turn on sharing above to share this list.","wishesHint":"Things you want to do, without deadlines or reminders.","settingsHint":"Information eligible conversations can use by default.","saveOptions":"Save options","unsaved":"Save to apply your changes.","types":"Memory type","wishes":"Wishes","settings":"Settings","enableWishes":"Enable wishes","enableSettings":"Enable settings","disabled":"Off · You can still manage entries","maxEntries":"Maximum entries","maxTextLength":"Characters per entry","save":"Save","saving":"Saving…","loading":"Loading memory…","loadFailed":"Could not load memory. Try again.","saveFailed":"Could not confirm the save. Reload memory before making another change.","reloadMemory":"Reload memory","retry":"Retry","countWishes":"{count} / {limit} wishes","countSettings":"{count} / {limit} settings","full":" · Full","emptyWishes":"No wishes yet.","emptySettings":"No settings yet.","addWishes":"Add wish","addSettings":"Add setting","edit":"Edit","editWishes":"Edit wish","editSettings":"Edit setting","removeWishes":"Remove wish","removeSettings":"Delete setting","removeWishAction":"Remove","removeSettingAction":"Delete","entryAction":"{action}: {text}","confirmWish":"Remove “{text}”?","confirmSetting":"Delete “{text}”?","body":"Text","charCount":"{count} / {limit} characters","cancel":"Cancel","savedWishesConfig":"Wish options saved.","savedSettingsConfig":"Setting options saved.","savedWishes":"Wish saved.","savedSettings":"Setting saved.","removedWishes":"Wish removed.","removedSettings":"Setting deleted.","requiredText":"Enter text.","textLimit":"Use at most {limit} characters.","addLimit":"The list is full. Remove an entry first.","entriesRange":"Enter a whole number from 1 to {limit}.","textRange":"Enter a whole number from 1 to {limit}.","existingEntries":"Remove entries before lowering the limit this far.","existingText":"Shorten or remove entries that exceed the new character limit.","enableReview":"Enable review","reviewHint":"Wake the main conversation for review at the scheduled time. If busy, wait until it is idle.","reviewTime":"Daily review time (local)","maxThoughts":"Thoughts per scene","existingThoughts":"The scene {scene} has too many thoughts for this limit.","thoughts":"Thoughts","thought":"Thought","recollection":"Recollection","addThought":"Add thought","emptyThoughts":"No thoughts in this scene.","countThoughts":"{count} / {limit} thoughts","entryKind":"Entry type","addSceneEntry":"Add scene entry","editSceneEntry":"Edit scene entry","removeSceneEntry":"Delete scene entry","confirmSceneEntry":"Delete entry “{text}”?"},"zh":{"title":"记忆管线","allSessions":"所有顶层对话生效","mainOnly":"仅 Lpipe 主会话","scopeHint":"选择要共享的清单。关闭总开关后，所有清单都仅限 Lpipe 主会话。子代理始终不参与共享。","wishesScope":"共享欲望清单","settingsScope":"共享设定清单","recollectionsScope":"共享回忆清单","recollections":"回忆","enableRecollections":"启用回忆","recollectionsHint":"同一情景中的回忆和想法分别保存，共享时两者一同共享。","maxScenes":"最多情景数","maxSceneEntries":"每个情景最多回忆数","maxDescriptionLength":"情景简介最多字数","staleAfterDays":"标记情景为「长期未加载」的天数","countScenes":"{count} / {limit} 个情景","countRecollections":"{count} / {limit} 条回忆","emptyScenes":"还没有情景。","emptyRecollections":"这个情景还没有回忆。","browseScene":"浏览情景","sceneName":"情景短名","entryName":"条目短名","sceneDescription":"情景简介","addScene":"添加情景","editScene":"编辑情景","removeScene":"删除情景","addRecollection":"添加回忆","editRecollection":"编辑回忆","removeRecollection":"删除回忆","confirmScene":"确定删除空情景「{text}」？","confirmRecollection":"确定删除回忆「{text}」？","invalidName":"请用小写英文单词命名，以连字符分隔，不超过 32 个字符。","duplicateName":"这个短名已被使用。","nonemptyScene":"请先移除情景中的回忆，再删除情景。","missingScene":"找不到这个情景。","missingRecord":"找不到这个条目。","existingScenes":"现有情景多于拟设上限，请先删除多出的情景。","existingDescription":"请先缩短情景「{scene}」的简介。","existingSceneEntries":"情景「{scene}」中的回忆条数超过拟设上限。","existingSceneText":"情景「{scene}」中有回忆超过拟设字数。","savedRecollectionsConfig":"已保存回忆选项。","savedScene":"已保存情景。","removedScene":"已删除情景。","savedRecollection":"已保存条目。","removedRecollection":"已删除条目。","listScopeHint":"开启后，其他顶层对话也可使用此清单。关闭后仅限 Lpipe 主会话。","scopeOffHint":"开启上方总开关后可共享此清单。","wishesHint":"想做的事，不是待办，也不会定时提醒。","settingsHint":"生效范围内的对话可以默认采用的信息。","saveOptions":"保存选项","unsaved":"有未保存的修改，保存后生效。","types":"记忆类型","wishes":"欲望","settings":"设定","enableWishes":"启用欲望","enableSettings":"启用设定","disabled":"已关闭 · 仍可管理条目","maxEntries":"最多条数","maxTextLength":"单条字数","save":"保存","saving":"保存中…","loading":"正在读取记忆…","loadFailed":"无法读取记忆，请重试。","saveFailed":"无法确认是否已保存。请先重新读取记忆，再继续修改。","reloadMemory":"重新读取记忆","retry":"重试","countWishes":"{count} / {limit} 条欲望","countSettings":"{count} / {limit} 条设定","full":" · 已满","emptyWishes":"还没有欲望。","emptySettings":"还没有设定。","addWishes":"添加欲望","addSettings":"添加设定","edit":"编辑","editWishes":"编辑欲望","editSettings":"编辑设定","removeWishes":"移除欲望","removeSettings":"删除设定","removeWishAction":"移除","removeSettingAction":"删除","entryAction":"{action}：{text}","confirmWish":"确定移除「{text}」？","confirmSetting":"确定删除「{text}」？","body":"正文","charCount":"{count} / {limit} 字","cancel":"取消","savedWishesConfig":"已保存欲望选项。","savedSettingsConfig":"已保存设定选项。","savedWishes":"已保存欲望。","savedSettings":"已保存设定。","removedWishes":"已移除欲望。","removedSettings":"已删除设定。","requiredText":"请输入正文。","textLimit":"正文最多 {limit} 字。","addLimit":"已达条数上限，请先删除一条。","entriesRange":"请输入 1 到 {limit} 之间的整数。","textRange":"请输入 1 到 {limit} 之间的整数。","existingEntries":"现有条目多于拟设上限，请先删除多出的条目。","existingText":"有条目超过拟设字数，请先缩短或删除。","enableReview":"开启回顾","reviewHint":"到点后唤醒主会话回顾记忆；若主会话正忙，则等到空闲再回顾。","reviewTime":"每日回顾时间（本机时间）","maxThoughts":"每个情景最多想法数","existingThoughts":"情景「{scene}」的想法数量超过拟设上限。","thoughts":"想法","thought":"想法","recollection":"回忆","addThought":"添加想法","emptyThoughts":"这个情景还没有想法。","countThoughts":"{count} / {limit} 条想法","entryKind":"条目类型","addSceneEntry":"添加情景条目","editSceneEntry":"编辑情景条目","removeSceneEntry":"删除情景条目","confirmSceneEntry":"确定删除条目「{text}」？"}};
+    const MEMORY_LOCALES = {"en":{"title":"Memory Pipeline","allSessions":"Apply to all top-level conversations","mainOnly":"Lpipe main session only","scopeHint":"Choose which lists to share. With sharing off, all lists are limited to the Lpipe main session. Subagents are always excluded.","modelTextHeadroom":"Leave room under model writing limits","headroomHint":"Global setting. Changes apply immediately.","headroomHelpLabel":"About model writing limits","headroomExplanation":"When on, the model sees 90% of the configured character limit, rounded down to a minimum of one character. When off, it sees the full limit.","headroomAppliesTo":"Applies to wishes, settings, scene descriptions, recollections, and thoughts. Saving and manual editing always use the configured limit.","headroomExample":"Example with a 160-character limit","headroomConfiguredLimit":"Configured limit","headroomModelLimit":"Limit shown to the model","headroomCharacters":"{limit} characters","headroomOn":"Model writing headroom enabled.","headroomOff":"Model writing headroom disabled.","wishesScope":"Share the wish list","settingsScope":"Share the settings list","recollectionsScope":"Share the recollection list","recollections":"Recollections","enableRecollections":"Enable recollections","recollectionsHint":"Each scene holds recollections and thoughts. Sharing a scene shares both.","maxScenes":"Maximum scenes","maxSceneEntries":"Recollections per scene","maxDescriptionLength":"Characters per scene description","staleAfterDays":"Days before a scene is marked not loaded for a long time","countScenes":"{count} / {limit} scenes","countRecollections":"{count} / {limit} recollections","emptyScenes":"No scenes yet.","emptyRecollections":"No recollections in this scene.","browseScene":"Browse scene","sceneName":"Scene name","entryName":"Entry ID","sceneDescription":"Scene description","addScene":"Add scene","editScene":"Edit scene","removeScene":"Delete scene","addRecollection":"Add recollection","editRecollection":"Edit recollection","removeRecollection":"Delete recollection","confirmScene":"Delete the empty scene “{text}”?","confirmRecollection":"Delete recollection “{text}”?","invalidName":"Use up to 32 characters: lowercase English letters and digits, with single hyphens between groups.","duplicateName":"That name is already in use.","nonemptyScene":"Remove the recollections before deleting this scene.","missingScene":"Scene not found.","missingRecord":"Item not found.","existingScenes":"Remove scenes before lowering this limit.","existingDescription":"Shorten the description of {scene} first.","existingSceneEntries":"The scene {scene} has too many recollections for this limit.","existingSceneText":"A recollection in {scene} exceeds this length.","savedRecollectionsConfig":"Recollection options saved.","savedScene":"Scene saved.","removedScene":"Scene deleted.","savedRecollection":"Entry saved.","removedRecollection":"Entry deleted.","listScopeHint":"Other top-level conversations can use this list when sharing is on. Turn it off to keep the list in the Lpipe main session.","scopeOffHint":"Turn on sharing above to share this list.","wishesHint":"Things you want to do, without deadlines or reminders.","settingsHint":"Information eligible conversations can use by default.","saveOptions":"Save options","unsaved":"Save to apply your changes.","types":"Memory type","wishes":"Wishes","settings":"Settings","enableWishes":"Enable wishes","enableSettings":"Enable settings","disabled":"Off · You can still manage entries","maxEntries":"Maximum entries","maxTextLength":"Characters per entry","save":"Save","saving":"Saving…","loading":"Loading memory…","loadFailed":"Could not load memory. Try again.","saveFailed":"Could not confirm the save. Reload memory before making another change.","reloadMemory":"Reload memory","retry":"Retry","countWishes":"{count} / {limit} wishes","countSettings":"{count} / {limit} settings","full":" · Full","emptyWishes":"No wishes yet.","emptySettings":"No settings yet.","addWishes":"Add wish","addSettings":"Add setting","edit":"Edit","editWishes":"Edit wish","editSettings":"Edit setting","removeWishes":"Remove wish","removeSettings":"Delete setting","removeWishAction":"Remove","removeSettingAction":"Delete","entryAction":"{action}: {text}","confirmWish":"Remove “{text}”?","confirmSetting":"Delete “{text}”?","body":"Text","charCount":"{count} / {limit} characters","cancel":"Cancel","savedWishesConfig":"Wish options saved.","savedSettingsConfig":"Setting options saved.","savedWishes":"Wish saved.","savedSettings":"Setting saved.","removedWishes":"Wish removed.","removedSettings":"Setting deleted.","requiredText":"Enter text.","textLimit":"Use at most {limit} characters.","addLimit":"The list is full. Remove an entry first.","entriesRange":"Enter a whole number from 1 to {limit}.","textRange":"Enter a whole number from 1 to {limit}.","existingEntries":"Remove entries before lowering the limit this far.","existingText":"Shorten or remove entries that exceed the new character limit.","enableReview":"Enable review","reviewHint":"Wake the main conversation for review at the scheduled time. If busy, wait until it is idle.","reviewTime":"Daily review time (local)","maxThoughts":"Thoughts per scene","existingThoughts":"The scene {scene} has too many thoughts for this limit.","thoughts":"Thoughts","thought":"Thought","recollection":"Recollection","addThought":"Add thought","emptyThoughts":"No thoughts in this scene.","countThoughts":"{count} / {limit} thoughts","entryKind":"Entry type","addSceneEntry":"Add scene entry","editSceneEntry":"Edit scene entry","removeSceneEntry":"Delete scene entry","confirmSceneEntry":"Delete entry “{text}”?"},"zh":{"title":"记忆管线","allSessions":"所有顶层对话生效","mainOnly":"仅 Lpipe 主会话","scopeHint":"选择要共享的清单。关闭总开关后，所有清单都仅限 Lpipe 主会话。子代理始终不参与共享。","modelTextHeadroom":"模型写入字数留余量","headroomHint":"全局设置，切换后立即生效","headroomHelpLabel":"模型写入字数留余量说明","headroomExplanation":"开启时，模型看到的字数上限为配置值的 90%，向下取整，至少 1 字。关闭时，模型看到完整上限。","headroomAppliesTo":"适用于欲望、设定、情景简介、回忆和想法。实际保存和手动编辑始终按配置上限计算。","headroomExample":"以配置上限 160 字为例","headroomConfiguredLimit":"配置上限","headroomModelLimit":"模型看到的上限","headroomCharacters":"{limit} 字","headroomOn":"已开启字数余量。","headroomOff":"已关闭字数余量。","wishesScope":"共享欲望清单","settingsScope":"共享设定清单","recollectionsScope":"共享回忆清单","recollections":"回忆","enableRecollections":"启用回忆","recollectionsHint":"同一情景中的回忆和想法分别保存，共享时两者一同共享。","maxScenes":"最多情景数","maxSceneEntries":"每个情景最多回忆数","maxDescriptionLength":"情景简介最多字数","staleAfterDays":"标记情景为「长期未加载」的天数","countScenes":"{count} / {limit} 个情景","countRecollections":"{count} / {limit} 条回忆","emptyScenes":"还没有情景。","emptyRecollections":"这个情景还没有回忆。","browseScene":"浏览情景","sceneName":"情景短名","entryName":"条目短名","sceneDescription":"情景简介","addScene":"添加情景","editScene":"编辑情景","removeScene":"删除情景","addRecollection":"添加回忆","editRecollection":"编辑回忆","removeRecollection":"删除回忆","confirmScene":"确定删除空情景「{text}」？","confirmRecollection":"确定删除回忆「{text}」？","invalidName":"请输入小写英文字母或数字，可用单个连字符分隔，不超过 32 个字符。","duplicateName":"这个短名已被使用。","nonemptyScene":"请先移除情景中的回忆，再删除情景。","missingScene":"找不到这个情景。","missingRecord":"找不到这个条目。","existingScenes":"现有情景多于拟设上限，请先删除多出的情景。","existingDescription":"请先缩短情景「{scene}」的简介。","existingSceneEntries":"情景「{scene}」中的回忆条数超过拟设上限。","existingSceneText":"情景「{scene}」中有回忆超过拟设字数。","savedRecollectionsConfig":"已保存回忆选项。","savedScene":"已保存情景。","removedScene":"已删除情景。","savedRecollection":"已保存条目。","removedRecollection":"已删除条目。","listScopeHint":"开启后，其他顶层对话也可使用此清单。关闭后仅限 Lpipe 主会话。","scopeOffHint":"开启上方总开关后可共享此清单。","wishesHint":"想做的事，不是待办，也不会定时提醒。","settingsHint":"生效范围内的对话可以默认采用的信息。","saveOptions":"保存选项","unsaved":"有未保存的修改，保存后生效。","types":"记忆类型","wishes":"欲望","settings":"设定","enableWishes":"启用欲望","enableSettings":"启用设定","disabled":"已关闭 · 仍可管理条目","maxEntries":"最多条数","maxTextLength":"单条字数","save":"保存","saving":"保存中…","loading":"正在读取记忆…","loadFailed":"无法读取记忆，请重试。","saveFailed":"无法确认是否已保存。请先重新读取记忆，再继续修改。","reloadMemory":"重新读取记忆","retry":"重试","countWishes":"{count} / {limit} 条欲望","countSettings":"{count} / {limit} 条设定","full":" · 已满","emptyWishes":"还没有欲望。","emptySettings":"还没有设定。","addWishes":"添加欲望","addSettings":"添加设定","edit":"编辑","editWishes":"编辑欲望","editSettings":"编辑设定","removeWishes":"移除欲望","removeSettings":"删除设定","removeWishAction":"移除","removeSettingAction":"删除","entryAction":"{action}：{text}","confirmWish":"确定移除「{text}」？","confirmSetting":"确定删除「{text}」？","body":"正文","charCount":"{count} / {limit} 字","cancel":"取消","savedWishesConfig":"已保存欲望选项。","savedSettingsConfig":"已保存设定选项。","savedWishes":"已保存欲望。","savedSettings":"已保存设定。","removedWishes":"已移除欲望。","removedSettings":"已删除设定。","requiredText":"请输入正文。","textLimit":"正文最多 {limit} 字。","addLimit":"已达条数上限，请先删除一条。","entriesRange":"请输入 1 到 {limit} 之间的整数。","textRange":"请输入 1 到 {limit} 之间的整数。","existingEntries":"现有条目多于拟设上限，请先删除多出的条目。","existingText":"有条目超过拟设字数，请先缩短或删除。","enableReview":"开启回顾","reviewHint":"到点后唤醒主会话回顾记忆；若主会话正忙，则等到空闲再回顾。","reviewTime":"每日回顾时间（本机时间）","maxThoughts":"每个情景最多想法数","existingThoughts":"情景「{scene}」的想法数量超过拟设上限。","thoughts":"想法","thought":"想法","recollection":"回忆","addThought":"添加想法","emptyThoughts":"这个情景还没有想法。","countThoughts":"{count} / {limit} 条想法","entryKind":"条目类型","addSceneEntry":"添加情景条目","editSceneEntry":"编辑情景条目","removeSceneEntry":"删除情景条目","confirmSceneEntry":"确定删除条目「{text}」？"}};
 const React = require('react');
 const h = React.createElement;
 const RPC_ENDPOINT = 'dsh-lpipe-memory';
@@ -14,7 +14,7 @@ const SCENE_LIMITS = { maxScenes: 32, staleAfterDays: 3650, maxEntries: 32, maxT
 const entryTypes = ['recollection', 'thought'];
 const timeValid = value => typeof value === 'string' && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value);
 const capacity = (group, kind) => kind === 'thought' ? group.maxThoughts : group.maxEntries;
-const validName = name => typeof name === 'string' && name.length <= 32 && /^[a-z]+(?:-[a-z]+)*$/.test(name);
+const validName = name => typeof name === 'string' && name.length <= 32 && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name);
 const recordLabels = { add: 'addRecollection', edit: 'editRecollection', remove: 'removeRecollection', removeAction: 'removeSettingAction', confirm: 'confirmRecollection', enable: 'enableRecollections', configured: 'savedRecollectionsConfig', saved: 'savedRecollection', removed: 'removedRecollection' };
 const sceneLabels = { add: 'addScene', edit: 'editScene', remove: 'removeScene', removeAction: 'removeSettingAction', confirm: 'confirmScene', saved: 'savedScene', removed: 'removedScene' };
 const LIMITS = { maxEntries: 32, maxTextLength: 500 };
@@ -70,7 +70,25 @@ const STYLES = `
 .lpipe-memory .memory-switch::before { content: ''; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: var(--memory-on-accent); }
 .lpipe-memory .memory-switch:checked { background: var(--memory-fill); border-color: var(--memory-accent); }
 .lpipe-memory .memory-switch:checked::before { transform: translateX(16px); }
-.lpipe-memory .memory-switch:disabled { opacity: .55; cursor: not-allowed; }
+.lpipe-memory .memory-switch:is(:disabled,[aria-disabled=true]) { opacity: .55; cursor: not-allowed; }
+.lpipe-memory .memory-headroom-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; row-gap: 0; }
+.lpipe-memory .memory-headroom-label { display: flex; align-items: center; gap: 4px; }
+.lpipe-memory .memory-help-button { display: grid; place-items: center; width: 36px; height: 36px; flex: none; padding: 0; color: var(--memory-muted); }
+.lpipe-memory .memory-help-button span { display: grid; place-items: center; width: 16px; height: 16px; border: 1px solid currentColor; border-radius: 50%; font-weight: 650; line-height: 1; }
+.lpipe-memory .memory-help-button[aria-expanded=true] { background: var(--memory-wash); color: var(--memory-accent); }
+.lpipe-memory .memory-headroom-toggle { position: relative; display: grid; place-items: center; width: 48px; height: 36px; }
+.lpipe-memory .memory-headroom-toggle input { position: absolute; inset: 0; z-index: 1; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+.lpipe-memory .memory-headroom-toggle input:focus-visible + .memory-switch { outline: 2px solid var(--memory-accent); outline-offset: 2px; }
+.lpipe-memory .memory-headroom-toggle input[aria-disabled=true] { cursor: not-allowed; }
+.lpipe-memory .memory-headroom-toggle input[aria-disabled=true] + .memory-switch { opacity: .55; }
+.lpipe-memory .memory-headroom-toggle input:checked + .memory-switch { background: var(--memory-fill); border-color: var(--memory-accent); }
+.lpipe-memory .memory-headroom-toggle input:checked + .memory-switch::before { transform: translateX(16px); }
+.lpipe-memory .memory-headroom-help { grid-column: 1 / -1; margin-top: 4px; padding-top: 8px; border-top: 1px solid var(--memory-border); }
+.lpipe-memory .memory-headroom-help p { margin: 0; overflow-wrap: anywhere; }
+.lpipe-memory .memory-headroom-help p + p { margin-top: 6px; }
+.lpipe-memory .memory-headroom-help dl { max-width: 260px; margin: 4px 0 0; font-variant-numeric: tabular-nums; }
+.lpipe-memory .memory-headroom-help dl div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 8px; }
+.lpipe-memory .memory-headroom-help dd { margin: 0; font-weight: 650; }
 .lpipe-memory .memory-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 160px), 1fr)); gap: 8px 10px; }
 .lpipe-memory .memory-recollection-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: end; }
 .lpipe-memory .memory-review-card { margin-bottom: 8px; }
@@ -186,6 +204,7 @@ function stateOf(reply) {
   if (reply?.ok !== true) return null;
   const state = reply.state;
   if (typeof state?.allSessions !== 'boolean' || typeof state.review?.enabled !== 'boolean' || !timeValid(state.review.time)) return null;
+  if (Object.hasOwn(state, 'modelTextHeadroom') && typeof state.modelTextHeadroom !== 'boolean') return null;
   for (const kind of KINDS) {
     if (typeof state.sharedLists?.[kind] !== 'boolean') return null;
     const group = state[kind];
@@ -264,6 +283,7 @@ function MemoryPanel({ rpcCall, locale, t }) {
   const [pending, setPending] = React.useState(null);
   const [notice, setNotice] = React.useState(null);
   const [scopeFeedback, setScopeFeedback] = React.useState(null);
+  const [headroomHelpOpen, setHeadroomHelpOpen] = React.useState(false);
   const [optionIssues, setOptionIssues] = React.useState({});
   const [editing, setEditing] = React.useState(null);
   const [body, setBody] = React.useState('');
@@ -354,7 +374,7 @@ function MemoryPanel({ rpcCall, locale, t }) {
   const close = () => { if (!write.current) setEditing(null); };
   const retryLoad = () => {
     setEditing(null);
-    if (uncertain === 'scope') scopeRecovery.current ??= { state, drafts };
+    if (typeof uncertain === 'string') scopeRecovery.current ??= { state, drafts };
     else setUncertain(false);
     setState(null);
     setDrafts(null);
@@ -367,29 +387,45 @@ function MemoryPanel({ rpcCall, locale, t }) {
 
   async function setScope(key, enabled, time) {
     if (write.current || uncertain) return;
-    const master = key === 'allSessions', review = key === 'review';
-    if (review && (!timeValid(time) || (enabled === state.review.enabled && time === state.review.time))) return;
-    if (!review && !master && !state.allSessions) return;
-    if (!review && enabled === (master ? state.allSessions : state.sharedLists[key])) return;
+    let method = 'memory.setScope', payload = enabled, matches;
+    if (key === 'review') {
+      if (!timeValid(time)) return;
+      method = 'memory.setReview';
+      payload = { enabled, time };
+      matches = next => next.review.enabled === enabled && next.review.time === time;
+    } else if (key === 'modelTextHeadroom') {
+      if ((state.modelTextHeadroom ?? true) === enabled) return;
+      method = 'memory.setModelTextHeadroom';
+      matches = next => next.modelTextHeadroom === enabled;
+    } else if (key === 'allSessions') {
+      matches = next => next.allSessions === enabled;
+    } else {
+      if (!state.allSessions) return;
+      payload = { kind: key, enabled };
+      matches = next => next.sharedLists[key] === enabled;
+    }
+    if (matches(state)) return;
     const request = new AbortController();
     write.current = request;
     setPending({ scope: key });
     setScopeFeedback(null);
+    const markUncertain = () => setUncertain(key === 'modelTextHeadroom' ? key : 'scope');
     try {
-      const reply = await rpcCall(review ? 'memory.setReview' : 'memory.setScope', review ? { enabled, time } : master ? enabled : { kind: key, enabled }, request.signal);
+      const reply = await rpcCall(method, payload, request.signal);
       if (!mounted.current || request.signal.aborted) return;
       const failure = mutationProblem(reply);
       if (failure) {
-        if (failure.uncertain) setUncertain('scope');
+        if (failure.uncertain) markUncertain();
         else setScopeFeedback({ key, issue: failure.issue });
         return;
       }
       const next = stateOf(reply);
-      if (!next || (review ? next.review.enabled !== enabled || next.review.time !== time : (master ? next.allSessions : next.sharedLists[key]) !== enabled)) throw new Error('Invalid memory scope');
+      if (!next || !matches(next)) throw new Error('Invalid memory scope');
       setState(next);
       setDrafts(previous => rebaseDrafts(previous, state, next));
+      if (key === 'modelTextHeadroom') setScopeFeedback({ key, saved: enabled ? 'headroomOn' : 'headroomOff' });
     } catch {
-      if (mounted.current && !request.signal.aborted) setUncertain('scope');
+      if (mounted.current && !request.signal.aborted) markUncertain();
     } finally {
       if (write.current === request) write.current = null;
       if (mounted.current && !request.signal.aborted) setPending(null);
@@ -492,6 +528,43 @@ function MemoryPanel({ rpcCall, locale, t }) {
         })),
       h('p', { role: 'status', className: 'memory-note' }, saving ? t('saving') : null),
       errorView(scopeFeedback?.key === key && scopeFeedback.issue));
+  };
+  const reloadAfterUncertainWrite = () => h('div', null,
+    h('p', { role: 'alert', className: 'memory-error' }, t('saveFailed')),
+    button(t('reloadMemory'), { onClick: retryLoad }));
+  const headroomRow = () => {
+    const key = 'modelTextHeadroom', id = `${uid}-headroom`;
+    const saving = pending?.scope === key;
+    const checked = state.modelTextHeadroom ?? true;
+    const feedback = scopeFeedback?.key === key ? scopeFeedback : null;
+    return h('div', { id, className: 'memory-scope' },
+      h('div', { className: 'memory-switch-row memory-headroom-row' },
+        h('div', null,
+          h('div', { className: 'memory-headroom-label' },
+            h('label', { id: `${id}-label`, htmlFor: `${id}-switch`, className: 'memory-switch-label' }, t(key)),
+            button(h('span', { 'aria-hidden': true }, '?'), {
+              className: 'memory-help-button', 'aria-label': t('headroomHelpLabel'),
+              'aria-expanded': headroomHelpOpen, 'aria-controls': `${id}-help`,
+              onClick: () => setHeadroomHelpOpen(open => !open),
+            })),
+          h('span', { id: `${id}-hint`, className: 'memory-note memory-switch-hint' }, t('headroomHint'))),
+        h('span', { className: 'memory-headroom-toggle' },
+          h('input', { id: `${id}-switch`, type: 'checkbox', role: 'switch',
+            'aria-labelledby': `${id}-label`, 'aria-describedby': `${id}-hint`, 'aria-disabled': locked, checked,
+            onClick: event => { if (locked || write.current) event.preventDefault(); },
+            onChange: event => void setScope(key, event.currentTarget.checked),
+          }),
+          h('span', { className: 'memory-switch', 'aria-hidden': true })),
+        h('div', { id: `${id}-help`, className: 'memory-headroom-help', hidden: !headroomHelpOpen },
+          h('p', null, t('headroomExplanation')),
+          h('p', null, t('headroomAppliesTo')),
+          h('p', { id: `${id}-example`, className: 'memory-note' }, t('headroomExample')),
+          h('dl', { 'aria-labelledby': `${id}-example` },
+            h('div', null, h('dt', null, t('headroomConfiguredLimit')), h('dd', null, t('headroomCharacters', { limit: 160 }))),
+            h('div', null, h('dt', null, t('headroomModelLimit')), h('dd', { 'aria-live': 'polite' }, t('headroomCharacters', { limit: checked ? 144 : 160 })))))),
+      h('p', { role: 'status', className: 'memory-note' }, saving ? t('saving') : feedback?.saved ? t(feedback.saved) : null),
+      errorView(feedback?.issue),
+      uncertain === key && reloadAfterUncertainWrite());
   };
   const showScenes = (section, feedback) => {
     const scene = section.scenes.find(row => row.scene === browsed) ?? section.scenes[0];
@@ -601,9 +674,10 @@ function MemoryPanel({ rpcCall, locale, t }) {
       errorView(scopeFeedback?.key === 'review' && scopeFeedback.issue)),
     h('div', { className: 'memory-card' }, state && drafts ? h(React.Fragment, null,
       scopeRow('allSessions', 'allSessions', 'scopeHint', state.allSessions, false),
+      headroomRow(),
       h('div', { role: 'tablist', className: 'memory-tabs', 'aria-label': t('types') }, KINDS.map(tab)),
       KINDS.map(showPanel),
-      uncertain && !editing && h('div', null, h('p', { role: 'alert', className: 'memory-error' }, t('saveFailed')), button(t('reloadMemory'), { onClick: retryLoad })),
+      uncertain && uncertain !== 'modelTextHeadroom' && !editing && reloadAfterUncertainWrite(),
       renderDialog()) : loadIssue ? h('div', null, errorView(loadIssue), button(t('retry'), { onClick: retryLoad }))
       : h('p', { className: 'memory-note', role: 'status' }, t('loading'))));
 }

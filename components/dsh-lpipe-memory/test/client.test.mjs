@@ -37,7 +37,7 @@ function registerClient(connection, react) {
       },
       bind(namespace) {
         assert.equal(namespace, 'lpipe.memory.settings');
-        return key => dictionary.en[key];
+        return (key, params) => params ? dictionary.en[key]?.replace(/\{(\w+)\}/g, (_, name) => params[name]) : dictionary.en[key];
       },
       getSnapshot() { return 'en'; },
       subscribe() { return () => {}; },
@@ -131,7 +131,7 @@ function mountMemoryPanel() {
     assert.ok(request, `expected ${method} request`);
     assert.deepEqual(request.payload, { method, payload });
     if (reply instanceof Error) request.reject(reply);
-    else request.resolve({ ok: true, value: reply });
+    else request.resolve({ ok: true, value: clone(reply) });
     await new Promise(resolve => setImmediate(resolve));
     render();
   }
@@ -154,8 +154,8 @@ test('Recollection panel manages scene and entry lifecycle with explicit names a
   const set = (type, value) => ui.change(ui.find(n => n.type === type, dialog()), { value });
   const reply = (action, rest) => ui.respond('memory.mutate', { kind: 'recollections', action, ...rest }, snap);
   ui.click(ui.button('addScene'));
-  set('input', 'first-scene'); set('textarea', 'A scene.'); submit();
-  const row = { scene: 'first-scene', description: 'A scene.', entries: [] };
+  const row = { scene: '2025-first-scene', description: 'x'.repeat(64), entries: [] };
+  set('input', row.scene); set('textarea', row.description); submit();
   group.scenes.push(row);
   await reply('createScene', { scene: row.scene, description: row.description });
   ui.click(ui.button('editScene')); set('textarea', 'New description.'); submit();
@@ -179,10 +179,11 @@ test('Recollection panel manages scene and entry lifecycle with explicit names a
   assert.equal(age().props.value, 45);
   ui.click(ui.button('addRecollection')); set('input','Bad_1'); set('textarea','detail'); submit();
   assert.equal(ui.requests.length,0);
-  set('input','first-detail'); submit();
-  row.entries.push({ id:'first-detail', text:'detail', kind:'recollection' });
-  const target = { scene: row.scene, id:'first-detail' };
-  await reply('addEntry', { ...target,text:'detail', entryKind:'recollection' });
+  const entry = { id: '0-detail-12', text: 'x'.repeat(160), kind: 'recollection' };
+  set('input', entry.id); set('textarea', entry.text); submit();
+  row.entries.push(entry);
+  const target = { scene: row.scene, id: entry.id };
+  await reply('addEntry', { ...target, text: entry.text, entryKind: 'recollection' });
   assert.equal(ui.button('removeScene').props.disabled, true);
   const list = () => ui.find(n => n.type === 'ul' && n.props['aria-label'] === ui.dictionary[row.entries[0].kind === 'thought' ? 'thoughts' : 'recollections'],pane());
   ui.click(ui.find(n => n.type === 'button' && n.children[0] === ui.dictionary.edit,list()));
@@ -242,6 +243,88 @@ test('Review time and global switch persist independently of sharing', async () 
   ui.change(toggle(),{checked:true}); snap.state.review.enabled=true;
   await ui.respond('memory.setReview',{enabled:true,time:'05:30'},snap);
   assert.equal(toggle().props.checked,true); assert.equal(ui.scopeSwitch().props.checked,false);
+});
+
+test('Model writing headroom provides accessible help and updates globally without saving list options', async () => {
+  const ui = mountMemoryPanel(), snap = snapshot(false);
+  await ui.respond('memory.state', null, snap);
+  const row = () => ui.find(node => node.props.id === 'memory-test-headroom');
+  const toggle = () => ui.find(node => node.props.role === 'switch', row());
+  const helpButton = () => ui.find(node => node.type === 'button', row());
+  const help = () => ui.find(node => node.props.id === helpButton().props['aria-controls'], row());
+  const status = () => ui.find(node => node.props.role === 'status', row()).children[0];
+  const example = () => ui.find(node => node.type === 'dd' && node.props['aria-live'] === 'polite', help()).children[0];
+  const card = ui.find(node => node.children.includes(ui.scope()));
+  assert.deepEqual(card.children.slice(0, 3).map(node => node.props.id ?? node.props.role), ['memory-test-scope', 'memory-test-headroom', 'tablist']);
+  assert.equal(toggle().props.checked, true, 'legacy snapshots default to on');
+  assert.equal(toggle().props['aria-disabled'], false, 'independent of sharing');
+  assert.equal(ui.find(node => node.props.id === toggle().props['aria-labelledby']).children[0], ui.dictionary.modelTextHeadroom);
+  assert.equal(ui.find(node => node.props.id === toggle().props['aria-describedby']).children[0], ui.dictionary.headroomHint);
+  assert.equal(helpButton().props['aria-label'], ui.dictionary.headroomHelpLabel);
+  assert.equal(helpButton().props['aria-expanded'], false);
+  assert.equal(help().props.hidden, true);
+  ui.click(helpButton());
+  assert.equal(helpButton().props['aria-expanded'], true);
+  assert.equal(help().props.hidden, false);
+  assert.equal(example(), '144 characters');
+  assert.equal(ui.requests.length, 0, 'help is local');
+  ui.change(ui.option('wishes', 'maxEntries'), { valueAsNumber: 4 });
+  const initial = toggle();
+  ui.change(initial, { checked: false });
+  assert.equal(toggle().props.checked, true, 'retain the confirmed value during the write');
+  assert.equal(toggle().props['aria-disabled'], true);
+  assert.equal(toggle().props.disabled, undefined, 'the switch can retain focus');
+  assert.equal(status(), ui.dictionary.saving);
+  assert.equal(example(), '144 characters');
+  assert.equal(ui.scopeSwitch().props.disabled, true);
+  ui.change(initial, { checked: true });
+  assert.equal(ui.requests.length, 1, 'a stale handler cannot send a second write');
+  snap.state.modelTextHeadroom = false;
+  snap.state.wishes.maxTextLength = 15;
+  await ui.respond('memory.setModelTextHeadroom', false, snap);
+  assert.equal(toggle().props.checked, false);
+  assert.equal(toggle().props['aria-disabled'], false);
+  assert.equal(status(), ui.dictionary.headroomOff);
+  assert.equal(example(), '160 characters');
+  assert.equal(ui.option('wishes', 'maxEntries').props.value, 4);
+  assert.equal(ui.option('wishes', 'maxTextLength').props.value, 15);
+  ui.click(ui.button('settings'));
+  assert.equal(toggle().props.checked, false);
+  assert.equal(help().props.hidden, false);
+  ui.click(helpButton());
+  assert.equal(helpButton().props['aria-expanded'], false);
+  assert.equal(help().props.hidden, true);
+  assert.equal(ui.requests.length, 0);
+});
+
+test('Model writing headroom retains the saved value on failure and offers recovery beside the switch', async () => {
+  const ui = mountMemoryPanel(), snap = snapshot(true);
+  snap.state.modelTextHeadroom = false;
+  await ui.respond('memory.state', null, snap);
+  const row = () => ui.find(node => node.props.id === 'memory-test-headroom');
+  const toggle = () => ui.find(node => node.props.role === 'switch', row());
+  ui.change(ui.option('settings', 'enabled'), { checked: false });
+  ui.change(toggle(), { checked: true });
+  assert.equal(toggle().props.checked, false);
+  await ui.respond('memory.setModelTextHeadroom', true, { ok: false, code: 'storage_error', message: 'Write failed.' });
+  assert.equal(toggle().props.checked, false);
+  assert.equal(toggle().props['aria-disabled'], false);
+  assert.equal(ui.find(node => node.props.role === 'alert', row()).children[0], 'Write failed.');
+  ui.change(toggle(), { checked: true });
+  delete snap.state.modelTextHeadroom;
+  await ui.respond('memory.setModelTextHeadroom', true, snap);
+  assert.equal(toggle().props.checked, false);
+  assert.equal(toggle().props['aria-disabled'], true);
+  assert.equal(ui.find(node => node.props.role === 'alert', row()).children[0], ui.dictionary.saveFailed);
+  ui.change(toggle(), { checked: true });
+  assert.equal(ui.requests.length, 0);
+  ui.click(ui.find(node => node.type === 'button' && node.children[0] === ui.dictionary.reloadMemory, row()));
+  snap.state.modelTextHeadroom = true;
+  await ui.respond('memory.state', null, snap);
+  assert.equal(toggle().props.checked, true);
+  assert.equal(toggle().props['aria-disabled'], false);
+  assert.equal(ui.option('settings', 'enabled').props.checked, false);
+  assert.equal(ui.requests.length, 0, 'the uncertain write is never replayed');
 });
 
 test('Memory scope switch waits for the Host and rebases drafts in both tabs on success', async () => {
@@ -456,6 +539,20 @@ test('Client accepts authoritative snapshots only, and marks uncertain commits f
     assert.equal(api.stateOf({ ok: true, state: { ...state, sharedLists } }), null);
   }
   assert.equal(api.stateOf({ ok: true, state }), state);
+  for (const modelTextHeadroom of [false, true]) {
+    assert.equal(api.stateOf({ ok: true, state: { ...state, modelTextHeadroom } }).modelTextHeadroom, modelTextHeadroom);
+  }
+  for (const modelTextHeadroom of [null, 0, 'true', undefined]) {
+    assert.equal(api.stateOf({ ok: true, state: { ...state, modelTextHeadroom } }), null);
+  }
+  const withIds = (scene, id) => ({ ok: true, state: {
+    ...state, recollections: { ...state.recollections, scenes: [{ scene, description: 'scene', entries: [{ id, kind: 'thought', text: 'thought' }] }] },
+  } });
+  for (const name of ['9', '9x-x9-0', 'a'.repeat(32)]) assert.ok(api.stateOf(withIds(name, name)));
+  for (const name of ['', 'Uppercase', 'a_b', '-a', 'a-', 'a--b', 'a b', 'a\n', '９', 'a'.repeat(33)]) {
+    assert.equal(api.stateOf(withIds(name, 'entry')), null, `bad scene name: ${JSON.stringify(name)}`);
+    assert.equal(api.stateOf(withIds('scene', name)), null, `bad entry name: ${JSON.stringify(name)}`);
+  }
   assert.equal(api.stateOf({ ok: true, state: { ...state, allSessions: 'true' } }), null);
   assert.equal(api.stateOf({ ok: false, state }), null);
   assert.equal(api.stateOf({ ok: true, state: { wishes: settings, settings } }), null);

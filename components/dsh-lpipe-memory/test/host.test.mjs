@@ -185,12 +185,89 @@ test('Model receipts frame entry text, report outcomes and preserve actionable e
   assert.equal(await wish(update('evening', text)), `Wish created. [id: evening]\n${wishes(row)}`);
   assert.equal(await wish({}), wishes(row));
   assert.equal(await wish(update('evening', '喝茶')), `Wish updated. [id: evening]\n${wishes('- 喝茶 [id: evening]')}`);
-  assert.equal(await wish(update('long', 'x'.repeat(121))), `Memory error (text_limit): Text can contain at most 120 Unicode code points.\nField: text\nLimit: 120\n${wishes('- 喝茶 [id: evening]')}`);
+  assert.equal(await wish(update('long', 'x'.repeat(121))), `Memory error (text_limit): Shorten the text to 108 characters or fewer.\nField: text\nLimit: 108\n${wishes('- 喝茶 [id: evening]')}`);
   assert.equal(await wish(remove('evening')), `Wish removed. [id: evening]\n${wishes('(empty)')}`);
   assert.equal(await setting(update('evening', text)), `Setting created.\n${saved(row)}`);
   assert.equal(await setting(update('evening', 'Coffee')), `Setting updated.\n${saved('- Coffee [id: evening]')}`);
   assert.equal(await setting(remove('evening')), 'Setting removed. [id: evening]');
   assert.equal(await setting(remove('evening')), 'Memory error (not_found): No memory entry has that ID.\nField: id');
+});
+
+test('Headroom updates every model schema and receipt while UI and normalized writes keep the configured maximum', async t => {
+  const { tools, rpc, main, state } = await host(t);
+  assert.equal(state.modelTextHeadroom, true);
+  const wish = tools.get('memory_wish').tool;
+  const setting = tools.get('memory_setting').tool;
+  const scene = tools.get('memory_scene').tool;
+  const entry = tools.get('memory_recollection').tool;
+  const advertised = limits => {
+    for (const [i, [tool, key, required]] of [
+      [wish, 'text', undefined], [setting, 'text', ['action', 'id']],
+      [scene, 'description', ['scene']], [entry, 'text', ['id']],
+    ].entries()) {
+      const schema = tool.parameters;
+      const { properties } = schema;
+      assert.deepEqual(schema, {
+        type: 'object', additionalProperties: false, properties, ...(required ? { required } : {}),
+      }, tool.name);
+      // The PTC renderers discard the whole argument schema if it contains unsupported keywords.
+      for (const [field, spec] of Object.entries(properties)) {
+        assert.ok(Object.keys(spec).every(keyword => ['type', 'description', 'enum', 'const'].includes(keyword)), `${tool.name}.${field}`);
+      }
+      assert.deepEqual(properties[key], {
+        type: 'string',
+        description: `${key === 'description' ? 'Full catalog description of what the scene covers and when it is relevant.' : 'Full entry text.'} Limit: ${limits[i]} characters.`,
+      }, tool.name);
+    }
+  };
+  const run = (tool, input) => tool.execute(input, { agent: main });
+  const cases = [
+    [wish, 'text', text => update('2d-art', text), 120, 108],
+    [setting, 'text', text => update('2d-art', text), 160, 144],
+    [scene, 'description', description => ({ scene: '2d-art', description, select: true }), 64, 57],
+    [entry, 'text', text => ({ id: '2d-art', text }), 160, 144],
+    [entry, 'text', text => ({ id: '3d-art', text, kind: 'thought' }), 160, 144],
+  ];
+  const assertFailure = async (tool, key, input, limit) => {
+    const result = await run(tool, input);
+    const { wishes: _wishes, ...failure } = result;
+    const message = `Shorten the ${key} to ${limit} characters or fewer.`;
+    assert.deepEqual(failure, { ok: false, code: 'text_limit', field: key, limit, message });
+    assert.ok(tool.output.render(input, result)[0].text.includes(message));
+  };
+  advertised([108, 144, 57, 144]);
+  for (const [tool, input] of [
+    [wish, { action: 'update', id: '2d-art' }],
+    [setting, { ...remove('2d-art'), text: 'x' }],
+    [scene, { scene: '', select: true }],
+    [entry, { id: '2d-art', text: 'x', remove: true }],
+  ]) {
+    assert.equal((await run(tool, input)).code, 'invalid_input', tool.name);
+  }
+  for (const [tool, key, input, n, shown] of cases) {
+    assert.equal((await run(tool, input(` ${'😀'.repeat(n - 2)}\r\n字${' '.repeat(501)}`))).ok, true, tool.name);
+    await assertFailure(tool, key, input('😀'.repeat(n + 1)), shown);
+  }
+  const saved = (await rpc('memory.state', null)).state;
+  for (const [stateEntry, n] of [[saved.wishes.entries[0], 120], [saved.settings.entries[0], 160], ...saved.recollections.scenes[0].entries.map(item => [item, 160])]) {
+    assert.equal(stateEntry.text, `${'😀'.repeat(n - 2)}\n字`);
+  }
+  assert.equal(saved.recollections.scenes[0].description, `${'😀'.repeat(62)}\n字`);
+  const uiError = await rpc('memory.mutate', { kind: 'settings', ...update('2d-art', 'x'.repeat(161)) });
+  assert.equal(uiError.code, 'text_limit');
+  assert.equal(uiError.limit, 160);
+  for (const payload of [null, 'false', 0, { enabled: false }]) {
+    assert.equal((await rpc('memory.setModelTextHeadroom', payload)).code, 'invalid_input');
+  }
+  assert.deepEqual((await rpc('memory.setModelTextHeadroom', false)).state, { ...saved, modelTextHeadroom: false });
+  advertised([120, 160, 64, 160]);
+  for (const [tool, key, input, n] of cases) await assertFailure(tool, key, input('x'.repeat(n + 1)), n);
+  assert.equal((await run(wish, remove('2d-art'))).ok, true);
+  assert.equal((await rpc('memory.mutate', { kind: 'wishes', action: 'configure', config: { enabled: true, maxEntries: 8, maxTextLength: 1 } })).ok, true);
+  assert.equal((await rpc('memory.setModelTextHeadroom', true)).state.modelTextHeadroom, true);
+  advertised([1, 144, 57, 144]);
+  assert.equal((await run(wish, update('1', '字'))).ok, true);
+  await assertFailure(wish, 'text', update('1', '两字'), 1);
 });
 
 test("Settings publish changed catalogs without replacing admitted history", async t => {

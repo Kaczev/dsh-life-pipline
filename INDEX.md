@@ -1,13 +1,13 @@
 # 导航
 
-`dsh-life-pipline` 是聚合安装入口，选择生命核心和独立管线；所有 `dsh-lpipe-*` 直接依赖 `dsh-life-core`。共享设置与主会话逻辑由核心提供，根 `src/` 只保留兼容转发及聚合激活。
+`dsh-life-pipline` 是聚合安装入口，选择生命核心和独立管线。共享设置与主会话逻辑由核心提供，根 `src/` 负责兼容转发及聚合激活。查现行行为时，从对应组件导航进入源码和测试。HTML 设计稿仅用于对照外观。
 
 - [聚焦管线导航](components/dsh-lpipe-focus/INDEX.md)：开始下一段实质工作前如何用等效层替代已经得出结果的区间、何时跨轮提醒，以及如何按 `supersedes` 回收旧层；[实现说明](不入库/管线实现/dsh-lpipe-focus.md)，[局部设计](不入库/设计/dsh-lpipe-focus-配置块.html)。
 - [语气管线导航](components/dsh-lpipe-tone/INDEX.md)介绍如何用习惯用语生成提示词，以及 LP 主对话与所有顶层对话的生效范围。
 - [语气设置块](components/dsh-lpipe-tone/client/panel.js)提供单行习惯用语输入框，可保存或撤回草稿。见[客户端产物](components/dsh-lpipe-tone/lib/client.js)和[面板回归](components/dsh-lpipe-tone/test/client.test.mjs)。
 - [生命核心导航](components/dsh-life-core/INDEX.md)：共享设置、隔离、数据路径与前置协调。
 - [聚合激活](src/aggregate.mjs)：选择规范 bundle，避免混装重复插件行；[测试](test/aggregate.test.mjs)。
-- [client/panel.js](client/panel.js)：聚合详情页组件开关，通过独立管理端点调用规范组件，中文名覆盖全部规范组件；[HTML 参考](不入库/设计/life-aggregate-components.html#aggregate-components)。
+- [client/panel.js](client/panel.js)：聚合详情页组件开关，通过独立管理端点调用规范组件，中文名覆盖全部规范组件。
 - [即时开关回归](test/components-client.test.mjs)：乐观切换、连续反向操作串行及失败回读。
 - [组件开关回归](test/components-control.test.mjs)：前置顺序、级联关闭和非 applied 失败。
 - [依赖联动测试](test/dependencies.test.mjs)：单装、级联关闭和重新开启。
@@ -15,14 +15,14 @@
 - [README.md](README.md)：中英安装指南、七条管线职责与依赖、主对话配置及常见问题；各组件的 README 面向普通用户介绍功能、安装设置、注意事项与许可致谢。
 - [package.json](package.json)：包名、`icon`、兼容 `exports`、聚合依赖与 `dsh.bundle`。
 - [cordis.patch.yml](cordis.patch.yml)：聚合入口自己的挂载行；各独立 bundle 通过管理服务选择，不重复插入。
-- [components/dsh-life-core/client/panel.js](components/dsh-life-core/client/panel.js)：「Lpipe 设置」容器、主会话标记及「设为 LP 主对话」会话菜单（`lp-set-main-session`，保存复用公共 RPC）；构建到 `lib/client.js`。局部设计：[菜单 HTML](不入库/设计/lp-main-session-menu.html)。
+- [components/dsh-life-core/client/panel.js](components/dsh-life-core/client/panel.js) 提供「Lpipe 设置」容器、主会话标记及「设为 LP 主对话」会话菜单（`lp-set-main-session`，保存复用公共 RPC），构建产物为 `lib/client.js`。
 - [scripts/build-client.mjs](scripts/build-client.mjs)：兼容转发到核心的客户端构建脚本。
 - [scripts/install-local.mjs](scripts/install-local.mjs)：按核心的组件清单，把整合包、核心与七条管线以 link 方式装进本机 profile，并列进 `dsh.profile.bundles`。
 - [scripts/test.mjs](scripts/test.mjs)：默认运行根测试，以及核心和七条现行管线的测试；旧星图和回忆的专属测试不计入默认套件。
 - [src/rpc.mjs](src/rpc.mjs)：公共配置与已有工作区列表、工作区选择即时持久化与失效清空、独立身份的空白 LP 主会话创建及绑定重试（只改名身份匹配的按钮创建会话）；[创建回归](test/create-main.test.mjs)，[局部设计](不入库/设计/lp-create-main-session.html)。
 - [src/main-session.mjs](src/main-session.mjs)：动态主会话门禁、工具可见性与执行复核、系统提示词隔离；[回归](test/main-session.test.mjs)。
 - [src/diagnostics.mjs](src/diagnostics.mjs)：四类诊断日志共用的 2 MiB 完整记录尾部保留；[测试](test/diagnostics.test.mjs)。
-- [保存按钮局部 HTML](不入库/设计/lpipe-save-button-states.html)：只有有效未保存改动时强调色亮起，初始、改回原值和保存成功后禁用淡化；[跨管线回归](test/save-buttons.test.mjs)。
+- [跨管线保存按钮回归](test/save-buttons.test.mjs)检查初始、有效改动、改回原值和保存成功时的按钮状态。
 - [test/panel.test.mjs](test/panel.test.mjs)：公共页容器的注册与渲染回归。
 - [test/settings-defaults.test.mjs](test/settings-defaults.test.mjs)：各配置块标题的固定默认值与宿主一致性。
 - [assets/icon.png](assets/icon.png) / [locale/](locale/)：插件卡片的图标与显示名。
@@ -38,7 +38,7 @@
 以下仅用于查阅旧版星图和回忆的实现。两者依赖旧版记忆接口，不能与当前记忆管线一起加载，也不在整合包或默认测试内。
 
 - [components/dsh-lpipe-starmap/](components/dsh-lpipe-starmap/)：星图组件包（从原文抽概念、按句连边），依赖核心与 `dsh-lpipe-memory`。
-  - [src/query.mjs](components/dsh-lpipe-starmap/src/query.mjs)：进度星数 = 文星 + 时星，准确／模糊／通用互斥计数；[统计回归](components/dsh-lpipe-starmap/test/progress.test.mjs)，[星数局部 HTML](不入库/设计/dsh-lpipe-starmap-星数.html)。
+  - [src/query.mjs](components/dsh-lpipe-starmap/src/query.mjs) 计算进度星数（文星 + 时星），准确／模糊／通用互斥计数。见[统计回归](components/dsh-lpipe-starmap/test/progress.test.mjs)。
   - [src/index.js](components/dsh-lpipe-starmap/src/index.js)：新增轮次的自动抽星遵守记忆作用域，手动启动抽星与原文检查覆盖全库已有历史；面板轮数也统计全库历史；[作用域切换回归](components/dsh-lpipe-starmap/test/history-progress.test.mjs)。
   - [来源投影](components/dsh-lpipe-starmap/src/projection.mjs)：聊天结构化正文区间、主动唤醒理由与自然唤醒排除；模型保留聊天来源，程序抽模糊星仅看正文。回忆当前真文、历史背景与 BM25 复用正文投影；[抽星回归](components/dsh-lpipe-starmap/test/projection.test.mjs)、[回忆回归](components/dsh-lpipe-recall/test/projection.test.mjs)。本次不自动抬规则版本，筛选记忆后手动重抽。
   - [抽星提示词](components/dsh-lpipe-starmap/src/llm.mjs)：分来源证据规则、昵称可配准确星、渠道标记与 ID 排除，以及成星标准和 JSON 输出约束。
@@ -54,7 +54,7 @@
   - [src/environment.mjs](components/dsh-lpipe-recall/src/environment.mjs)：片段时间、全库 BM25 与展示摘录前缀掩盖；[测试](components/dsh-lpipe-recall/test/environment.test.mjs)。
   - [src/tools.mjs](components/dsh-lpipe-recall/src/tools.mjs)：`recall_fragments` / `recall_open` / `recall_image` 定义与执行。
   - [src/text.mjs](components/dsh-lpipe-recall/src/text.mjs)：响应窗口投影与独立的展示白名单（工具仅展示发送正文）；[测试](components/dsh-lpipe-recall/test/text.test.mjs)。
-  - [src/provenance.mjs](components/dsh-lpipe-recall/src/provenance.mjs)：展示白名单、历史缺省与渠道／收发双方标记；[跨组件回归](components/dsh-lpipe-recall/test/provenance.test.mjs)，[显示参考](不入库/设计/recall-provenance.html)。
+  - [src/provenance.mjs](components/dsh-lpipe-recall/src/provenance.mjs) 处理展示白名单、历史缺省与渠道／收发双方标记。见[跨组件回归](components/dsh-lpipe-recall/test/provenance.test.mjs)。
   - [src/images.mjs](components/dsh-lpipe-recall/src/images.mjs)：图片元数据引用、所属片段校验与按需读取；[测试](components/dsh-lpipe-recall/test/images.test.mjs)。
   - [src/open.mjs](components/dsh-lpipe-recall/src/open.mjs)：跨片段坐标、句子读取与输出限额；与 `render.mjs` 共用来源头起始句 ID 和连续原句排版，图片 ID 统一放片段头（模糊回忆最多 9 张，深读列全，受总字数限制）。
   - [src/rpc.mjs](components/dsh-lpipe-recall/src/rpc.mjs)：`/api/dsh-lpipe-recall` 的 `recall.config` / `recall.config.save`。
