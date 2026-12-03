@@ -437,6 +437,67 @@ test('Recollections browse independently of selection, scope, and catalog admiss
   assert.ok(!('selections' in panel));
 });
 
+test('Recollection snapshots mark only the full lists in their own sections', async t => {
+  const { tools, hooks, rpc, state, makeAgent } = await host(t);
+  const events = [];
+  const session = { id: 'main', surface: { nodes: [] }, eventAt: i => events[i], deriveEventMessage: event => event.data };
+  const agent = makeAgent('main', undefined, session);
+  const scene = input => tools.get('memory_scene').tool.execute(input, { agent });
+  const entry = input => tools.get('memory_recollection').tool.execute(input, { agent });
+  const next = async () => {
+    const { messages } = await hooks.get('agent/pre-step')({ agent, signal: new AbortController().signal }, () => ({ kind: 'enter', messages: [] }));
+    for (const data of messages) session.surface.nodes.push(events.push({ type: 'user/message', data }) - 1);
+    return messages.find(message => message.source?.kind === 'dsh-lpipe-memory/recollections')?.content[0].text ?? '';
+  };
+  const { scenes, ...config } = state.recollections;
+  const configure = limits => rpc('memory.mutate', { kind: 'recollections', action: 'configure', config: { ...config, maxScenes: 2, maxEntries: 1, maxThoughts: 1, ...limits } });
+  assert.equal((await configure()).ok, true);
+  assert.doesNotMatch(await next(), /limit reached/);
+
+  assert.equal((await scene({ scene: 'first', description: 'First topic' })).ok, true);
+  assert.equal((await scene({ scene: 'second', description: 'Second topic' })).ok, true);
+  const fullCatalog = await next();
+  assert.match(fullCatalog, /<scene-catalog>\nScene limit reached\.\n- first:/);
+  assert.match(fullCatalog, /<current-recollections>\nNo scene is selected\./);
+  assert.doesNotMatch(fullCatalog, /(?:Recollection|Thought) limit reached/);
+
+  assert.equal((await scene({ scene: 'first', select: true })).ok, true);
+  assert.equal((await entry({ id: 'memory', text: 'Something that happened' })).ok, true);
+  const fullRecollections = await next();
+  assert.match(fullRecollections, /<current-recollections scene="first">\n## Recollections\nRecollection limit reached\.\n- memory:/);
+  assert.doesNotMatch(fullRecollections, /Thought limit reached/);
+
+  assert.equal((await entry({ id: 'idea', text: 'Something to consider', kind: 'thought' })).ok, true);
+  const allFull = await next();
+  assert.match(allFull, /## Recollections\nRecollection limit reached\./);
+  assert.match(allFull, /## Thoughts\nThought limit reached\.\n- idea:/);
+  assert.equal(await next(), '', 'unchanged snapshots are not injected again');
+
+  assert.equal((await scene({ scene: 'second', select: true })).ok, true);
+  const switched = await next();
+  assert.match(switched, /Scene limit reached\./);
+  assert.match(switched, /<current-recollections scene="second">/);
+  assert.doesNotMatch(switched, /(?:Recollection|Thought) limit reached/);
+
+  assert.equal((await scene({ scene: 'first', select: true })).ok, true);
+  assert.equal((await entry({ id: 'memory', remove: true })).ok, true);
+  const withSpace = await next();
+  assert.doesNotMatch(withSpace, /Recollection limit reached/);
+  assert.match(withSpace, /Thought limit reached\./);
+
+  assert.equal((await configure({ maxScenes: 3, maxThoughts: 2 })).ok, true);
+  const raisedLimits = await next();
+  assert.match(raisedLimits, /<current-recollections scene="first">/);
+  assert.doesNotMatch(raisedLimits, /limit reached/);
+
+  assert.equal((await configure()).ok, true);
+  assert.match(await next(), /Thought limit reached\./);
+  assert.equal((await configure({ enabled: false })).ok, true);
+  const disabled = await next();
+  assert.match(disabled, /\(unavailable\)/);
+  assert.doesNotMatch(disabled, /limit reached/);
+});
+
 test('Legacy archive entry points remain removed', async () => {
   for (const subpath of ['reader', 'paths', 'scope']) {
     await assert.rejects(import(`dsh-lpipe-memory/${subpath}`), { code: 'ERR_PACKAGE_PATH_NOT_EXPORTED' });
