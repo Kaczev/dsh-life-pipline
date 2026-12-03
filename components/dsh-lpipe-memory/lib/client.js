@@ -72,10 +72,9 @@ const STYLES = `
 .lpipe-memory .memory-switch:checked::before { transform: translateX(16px); }
 .lpipe-memory .memory-switch:is(:disabled,[aria-disabled=true]) { opacity: .55; cursor: not-allowed; }
 .lpipe-memory .memory-headroom-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; row-gap: 0; }
-.lpipe-memory .memory-headroom-label { display: flex; align-items: center; gap: 4px; }
-.lpipe-memory .memory-help-button { display: grid; place-items: center; width: 36px; height: 36px; flex: none; padding: 0; color: var(--memory-muted); }
-.lpipe-memory .memory-help-button span { display: grid; place-items: center; width: 16px; height: 16px; border: 1px solid currentColor; border-radius: 50%; font-weight: 650; line-height: 1; }
-.lpipe-memory .memory-help-button[aria-expanded=true] { background: var(--memory-wash); color: var(--memory-accent); }
+.lpipe-memory .memory-headroom-label { position: relative; }
+.lpipe-memory .memory-help-anchor { display: inline-flex; align-items: center; height: 1lh; margin-inline-start: 4px; vertical-align: top; }
+.lpipe-memory button.memory-help-button { display: grid; place-items: center; width: 14px; height: 14px; padding: 0; color: var(--memory-muted); border: 1px solid currentColor; border-radius: 50%; font-weight: 650; line-height: 1; }
 .lpipe-memory .memory-headroom-toggle { position: relative; display: grid; place-items: center; width: 48px; height: 36px; }
 .lpipe-memory .memory-headroom-toggle input { position: absolute; inset: 0; z-index: 1; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
 .lpipe-memory .memory-headroom-toggle input:focus-visible + .memory-switch { outline: 2px solid var(--memory-accent); outline-offset: 2px; }
@@ -83,10 +82,10 @@ const STYLES = `
 .lpipe-memory .memory-headroom-toggle input[aria-disabled=true] + .memory-switch { opacity: .55; }
 .lpipe-memory .memory-headroom-toggle input:checked + .memory-switch { background: var(--memory-fill); border-color: var(--memory-accent); }
 .lpipe-memory .memory-headroom-toggle input:checked + .memory-switch::before { transform: translateX(16px); }
-.lpipe-memory .memory-headroom-help { grid-column: 1 / -1; margin-top: 4px; padding-top: 8px; border-top: 1px solid var(--memory-border); }
+.lpipe-memory .memory-headroom-help { position: absolute; z-index: 3; inset-block-start: 100%; inset-inline-start: 0; width: min(320px, 100%); padding: 8px 12px; background: var(--memory-surface); border: 1px solid var(--memory-strong); border-radius: var(--dsw-radius-sm); box-shadow: 0 4px 16px color-mix(in srgb, var(--memory-text) 10%, transparent); font-size: 12px; }
 .lpipe-memory .memory-headroom-help p { margin: 0; overflow-wrap: anywhere; }
-.lpipe-memory .memory-headroom-help p + p { margin-top: 6px; }
-.lpipe-memory .memory-headroom-help dl { max-width: 260px; margin: 4px 0 0; font-variant-numeric: tabular-nums; }
+.lpipe-memory .memory-headroom-help p + p { margin-top: 4px; }
+.lpipe-memory .memory-headroom-help dl { margin: 4px 0 0; font-variant-numeric: tabular-nums; }
 .lpipe-memory .memory-headroom-help dl div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 8px; }
 .lpipe-memory .memory-headroom-help dd { margin: 0; font-weight: 650; }
 .lpipe-memory .memory-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 160px), 1fr)); gap: 8px 10px; }
@@ -283,7 +282,12 @@ function MemoryPanel({ rpcCall, locale, t }) {
   const [pending, setPending] = React.useState(null);
   const [notice, setNotice] = React.useState(null);
   const [scopeFeedback, setScopeFeedback] = React.useState(null);
-  const [headroomHelpOpen, setHeadroomHelpOpen] = React.useState(false);
+  const [headroomHelp, setHeadroomHelp] = React.useState({ hovered: false, focused: false, tapped: false, dismissed: false });
+  const headroomHelpOpen = (headroomHelp.hovered || headroomHelp.focused || headroomHelp.tapped) && !headroomHelp.dismissed;
+  const setHeadroomHelpSource = (source, active) => setHeadroomHelp(previous => ({
+    ...previous, [source]: active, dismissed: active ? false : previous.dismissed,
+  }));
+  const headroomHelpAnchor = React.useRef(null);
   const [optionIssues, setOptionIssues] = React.useState({});
   const [editing, setEditing] = React.useState(null);
   const [body, setBody] = React.useState('');
@@ -303,6 +307,23 @@ function MemoryPanel({ rpcCall, locale, t }) {
   const cancelButton = React.useRef(null);
   const returnFocus = React.useRef(null);
   const pendingOptionFocus = React.useRef(null);
+
+  React.useEffect(() => {
+    if (!headroomHelpOpen || typeof document === 'undefined') return;
+    const dismiss = event => {
+      if (event.key === 'Escape') setHeadroomHelp(previous => ({ ...previous, dismissed: true, tapped: false }));
+    };
+    const dismissOnOutsidePress = event => {
+      if (headroomHelpAnchor.current?.contains(event.target)) return;
+      setHeadroomHelp(previous => previous.tapped ? { ...previous, tapped: false } : previous);
+    };
+    document.addEventListener('keydown', dismiss);
+    document.addEventListener('pointerdown', dismissOnOutsidePress);
+    return () => {
+      document.removeEventListener('keydown', dismiss);
+      document.removeEventListener('pointerdown', dismissOnOutsidePress);
+    };
+  }, [headroomHelpOpen]);
 
   React.useEffect(() => {
     mounted.current = true;
@@ -537,16 +558,32 @@ function MemoryPanel({ rpcCall, locale, t }) {
     const saving = pending?.scope === key;
     const checked = state.modelTextHeadroom ?? true;
     const feedback = scopeFeedback?.key === key ? scopeFeedback : null;
+    const help = h('div', { id: `${id}-help`, role: 'tooltip', className: 'memory-headroom-help', hidden: !headroomHelpOpen },
+      h('p', null, t('headroomExplanation')),
+      h('p', null, t('headroomAppliesTo')),
+      h('p', { id: `${id}-example`, className: 'memory-note' }, t('headroomExample')),
+      h('dl', { 'aria-labelledby': `${id}-example` },
+        h('div', null, h('dt', null, t('headroomConfiguredLimit')), h('dd', null, t('headroomCharacters', { limit: 160 }))),
+        h('div', null, h('dt', null, t('headroomModelLimit')), h('dd', { 'aria-live': 'polite' }, t('headroomCharacters', { limit: checked ? 144 : 160 })))));
     return h('div', { id, className: 'memory-scope' },
       h('div', { className: 'memory-switch-row memory-headroom-row' },
         h('div', null,
           h('div', { className: 'memory-headroom-label' },
             h('label', { id: `${id}-label`, htmlFor: `${id}-switch`, className: 'memory-switch-label' }, t(key)),
-            button(h('span', { 'aria-hidden': true }, '?'), {
-              className: 'memory-help-button', 'aria-label': t('headroomHelpLabel'),
-              'aria-expanded': headroomHelpOpen, 'aria-controls': `${id}-help`,
-              onClick: () => setHeadroomHelpOpen(open => !open),
-            })),
+            h('div', { className: 'memory-help-anchor', ref: headroomHelpAnchor,
+              onPointerEnter: event => { if (event.pointerType !== 'touch') setHeadroomHelpSource('hovered', true); },
+              onPointerLeave: () => setHeadroomHelpSource('hovered', false),
+            },
+              button(h('span', { 'aria-hidden': true }, '?'), {
+                className: 'memory-help-button', 'aria-label': t('headroomHelpLabel'), 'aria-describedby': `${id}-help`,
+                onFocus: event => setHeadroomHelpSource('focused', event.currentTarget.matches(':focus-visible')),
+                onBlur: () => setHeadroomHelpSource('focused', false),
+                onClick: event => {
+                  if (event.nativeEvent.pointerType === 'touch') {
+                    setHeadroomHelp(previous => ({ ...previous, tapped: !previous.tapped, dismissed: false }));
+                  }
+                },
+              }), help)),
           h('span', { id: `${id}-hint`, className: 'memory-note memory-switch-hint' }, t('headroomHint'))),
         h('span', { className: 'memory-headroom-toggle' },
           h('input', { id: `${id}-switch`, type: 'checkbox', role: 'switch',
@@ -554,14 +591,7 @@ function MemoryPanel({ rpcCall, locale, t }) {
             onClick: event => { if (locked || write.current) event.preventDefault(); },
             onChange: event => void setScope(key, event.currentTarget.checked),
           }),
-          h('span', { className: 'memory-switch', 'aria-hidden': true })),
-        h('div', { id: `${id}-help`, className: 'memory-headroom-help', hidden: !headroomHelpOpen },
-          h('p', null, t('headroomExplanation')),
-          h('p', null, t('headroomAppliesTo')),
-          h('p', { id: `${id}-example`, className: 'memory-note' }, t('headroomExample')),
-          h('dl', { 'aria-labelledby': `${id}-example` },
-            h('div', null, h('dt', null, t('headroomConfiguredLimit')), h('dd', null, t('headroomCharacters', { limit: 160 }))),
-            h('div', null, h('dt', null, t('headroomModelLimit')), h('dd', { 'aria-live': 'polite' }, t('headroomCharacters', { limit: checked ? 144 : 160 })))))),
+          h('span', { className: 'memory-switch', 'aria-hidden': true }))),
       h('p', { role: 'status', className: 'memory-note' }, saving ? t('saving') : feedback?.saved ? t(feedback.saved) : null),
       errorView(feedback?.issue),
       uncertain === key && reloadAfterUncertainWrite());

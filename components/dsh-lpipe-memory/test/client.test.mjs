@@ -125,6 +125,7 @@ function mountMemoryPanel() {
   const button = key => find(node => node.type === 'button' && node.children[0] === dictionary.en[key]);
   const change = (node, currentTarget) => { node.props.onChange({ currentTarget }); render(); };
   const click = node => { node.props.onClick({ currentTarget: { isConnected: true, focus() {} } }); render(); };
+  const emit = (node, handler, event) => { node.props[handler](event); render(); };
   const submit = node => { node.props.onSubmit({ preventDefault() {} }); render(); };
   async function respond(method, payload, reply) {
     const request = requests.shift();
@@ -136,7 +137,7 @@ function mountMemoryPanel() {
     render();
   }
   render();
-  return { requests, dictionary: dictionary.en, scope, scopeSwitch, option, button, change, click, submit, find, respond };
+  return { requests, dictionary: dictionary.en, scope, scopeSwitch, option, button, change, click, emit, submit, find, respond };
 }
 
 const snapshot = (allSessions, wishes = {}, settings = {}, sharedLists = { wishes: true, settings: true }) => ({
@@ -250,8 +251,9 @@ test('Model writing headroom provides accessible help and updates globally witho
   await ui.respond('memory.state', null, snap);
   const row = () => ui.find(node => node.props.id === 'memory-test-headroom');
   const toggle = () => ui.find(node => node.props.role === 'switch', row());
-  const helpButton = () => ui.find(node => node.type === 'button', row());
-  const help = () => ui.find(node => node.props.id === helpButton().props['aria-controls'], row());
+  const helpButton = () => ui.find(node => node.props.className === 'memory-help-button', row());
+  const help = () => ui.find(node => node.props.id === helpButton().props['aria-describedby'], row());
+  const helpAnchor = () => ui.find(node => node.children.includes(helpButton()) && node.children.includes(help()), row());
   const status = () => ui.find(node => node.props.role === 'status', row()).children[0];
   const example = () => ui.find(node => node.type === 'dd' && node.props['aria-live'] === 'polite', help()).children[0];
   const card = ui.find(node => node.children.includes(ui.scope()));
@@ -261,11 +263,21 @@ test('Model writing headroom provides accessible help and updates globally witho
   assert.equal(ui.find(node => node.props.id === toggle().props['aria-labelledby']).children[0], ui.dictionary.modelTextHeadroom);
   assert.equal(ui.find(node => node.props.id === toggle().props['aria-describedby']).children[0], ui.dictionary.headroomHint);
   assert.equal(helpButton().props['aria-label'], ui.dictionary.headroomHelpLabel);
-  assert.equal(helpButton().props['aria-expanded'], false);
+  assert.equal(help().props.role, 'tooltip');
   assert.equal(help().props.hidden, true);
-  ui.click(helpButton());
-  assert.equal(helpButton().props['aria-expanded'], true);
+  ui.emit(helpAnchor(), 'onPointerEnter', { pointerType: 'mouse' });
   assert.equal(help().props.hidden, false);
+  ui.emit(helpAnchor(), 'onPointerLeave');
+  assert.equal(help().props.hidden, true);
+  ui.emit(helpButton(), 'onClick', { nativeEvent: { pointerType: 'touch' } });
+  assert.equal(help().props.hidden, false, 'a tap opens the explanation on touch screens');
+  ui.emit(helpButton(), 'onClick', { nativeEvent: { pointerType: 'touch' } });
+  assert.equal(help().props.hidden, true);
+  ui.emit(helpButton(), 'onFocus', { currentTarget: { matches: selector => selector === ':focus-visible' } });
+  assert.equal(help().props.hidden, false);
+  ui.emit(helpAnchor(), 'onPointerEnter', { pointerType: 'mouse' });
+  ui.emit(helpAnchor(), 'onPointerLeave');
+  assert.equal(help().props.hidden, false, 'keyboard focus keeps the tooltip visible');
   assert.equal(example(), '144 characters');
   assert.equal(ui.requests.length, 0, 'help is local');
   ui.change(ui.option('wishes', 'maxEntries'), { valueAsNumber: 4 });
@@ -291,8 +303,7 @@ test('Model writing headroom provides accessible help and updates globally witho
   ui.click(ui.button('settings'));
   assert.equal(toggle().props.checked, false);
   assert.equal(help().props.hidden, false);
-  ui.click(helpButton());
-  assert.equal(helpButton().props['aria-expanded'], false);
+  ui.emit(helpButton(), 'onBlur');
   assert.equal(help().props.hidden, true);
   assert.equal(ui.requests.length, 0);
 });
