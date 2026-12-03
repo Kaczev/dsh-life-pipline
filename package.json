@@ -1,6 +1,6 @@
 {
   "name": "dsh-life-pipline",
-  "version": "1.0.9",
+  "version": "1.0.10",
   "workspaces": [
     "components/dsh-lpipe-bili",
     "components/dsh-lpipe-chat",
