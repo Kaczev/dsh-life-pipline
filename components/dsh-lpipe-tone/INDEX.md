@@ -13,4 +13,4 @@
 - [test/config.test.mjs](test/config.test.mjs) 和 [test/prompt.test.mjs](test/prompt.test.mjs) 覆盖存储安全、旧字段保留、固定句式与空值渲染。
 - [test/client.test.mjs](test/client.test.mjs) 覆盖设置块注册、开关与草稿独立保存、错误恢复及构建复现。
 - [package.json](package.json) 和 [cordis.patch.yml](cordis.patch.yml) 声明独立组件、`dsh.client`、`icon` 与客户端导出。
-- [README.md](README.md) 说明设置页用法、字段边界、调用格式与构建测试方式。
+- [README.md](README.md) 是中英使用指南，介绍如何保存习惯用语和调整生效范围。

@@ -7,7 +7,7 @@
 - [src/rpc.mjs](src/rpc.mjs)：`focus.config` 与 `focus.config.save` 接口。
 - [src/tools.mjs](src/tools.mjs)：`focus_equate` 的条目结构、会话内键与显式覆盖校验，以及从调用回执和待办来源恢复条目。
 - [src/render.mjs](src/render.mjs)：等效层正文、独立待办与下一步提示、跨轮工作量与上下文压力提醒。
-- [README.md](README.md)：用法、等效层与待办／下一步提示语义、三项阈值、RPC 与测试命令。
+- [README.md](README.md) 是中英使用指南，介绍长对话中的聚焦行为、生效范围和面板设置。
 - [src/surface.mjs](src/surface.mjs)：用等效层替代连续工作区间；累计跨轮工作量，在闲置或过线时仅回收显式覆盖的旧层。
 - [src/prompt.mjs](src/prompt.mjs)：英文系统提示词，定义等效层并说明折叠时机；替换区间见工具说明。
 - [client/panel.js](client/panel.js)：作用域、数值编辑、保存、撤回与读取失败重试；由 [构建脚本](scripts/build-client.mjs) 生成 [lib/client.js](lib/client.js)。

@@ -36,11 +36,9 @@
 - 记忆和语气默认只对 LP 主对话生效，各有一个 **所有顶层对话生效** 开关。语气共用已保存的习惯用语。记忆只共享在各页签勾选的清单，默认只勾选设定。两条管线均不覆盖子智能体。
 - 聚焦默认覆盖 LP 主对话及其子智能体。可以扩展到所有顶层对话，也可以单独关闭子智能体继承。
 
-星图和旧版回忆保留在仓库中供查阅，两者依赖旧版记忆接口，已退出整合包。已有归档可留在原处。
-
 ### 许可与致谢
 
-本包采用 AGPL-3.0-or-later，仓库中的旧回忆管线采用 MIT。感谢 dsh-im 对聊天管线的贡献，以及 dsh-video-storyboard、dsh-bili-subagent 和 dsh-bili-whale 对 B 站管线的贡献。第三方版权和许可随对应组件保留。聊天记录和账号信息保存在宿主侧，备份数据目录时请留意其中的私人内容。[项目仓库](https://github.com/Kaczev/dsh-life-pipline)
+本包采用 AGPL-3.0-or-later。感谢 dsh-im 对聊天管线的贡献，以及 dsh-video-storyboard、dsh-bili-subagent 和 dsh-bili-whale 对 B 站管线的贡献。第三方版权和许可随对应组件保留。聊天记录和账号信息保存在宿主侧，备份数据目录时请留意其中的私人内容。[项目仓库](https://github.com/Kaczev/dsh-life-pipline)
 
 ## English
 
@@ -76,8 +74,6 @@ Manage component switches on the aggregate package's detail page or in the indiv
 - Memory and Tone default to the LP main conversation. Each has its own switch for all top-level conversations. Tone shares the saved phrase. Memory shares only the lists checked in its tabs, with Settings preselected by default. Both exclude subagents.
 - Focus covers the LP main conversation and its subagents by default. You can extend it to all top-level conversations and control subagent inheritance separately.
 
-Starmap and the legacy Recall plugin are kept in the repository for reference. Both depend on an older Memory interface and are excluded from the aggregate package. Existing archives can stay where they are.
-
 ### License and credits
 
-This package uses AGPL-3.0-or-later. The legacy Recall plugin uses MIT. Thanks to dsh-im for its contributions to Chat and to dsh-video-storyboard, dsh-bili-subagent and dsh-bili-whale for their contributions to Bilibili. Third-party notices remain with their components. Chat records and account details are stored on the host and may contain private information. [Project repository](https://github.com/Kaczev/dsh-life-pipline)
+This package uses AGPL-3.0-or-later. Thanks to dsh-im for its contributions to Chat and to dsh-video-storyboard, dsh-bili-subagent and dsh-bili-whale for their contributions to Bilibili. Third-party notices remain with their components. Chat records and account details are stored on the host and may contain private information. [Project repository](https://github.com/Kaczev/dsh-life-pipline)

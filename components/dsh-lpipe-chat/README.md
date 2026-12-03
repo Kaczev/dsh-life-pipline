@@ -1,69 +1,39 @@
-# dsh-lpipe-chat · 聊天管线
+# 聊天管线 · Chat Pipeline
 
 [中文](#中文) · [English](#english)
 
 ## 中文
 
-把微信 iLink 和 QQ 开放平台机器人接入 DeepSeek Harness。收到的消息会汇入 LP 主对话，模型可以回复、查看历史、读取图片和下载附件。
+聊天管线把微信或 QQ 的消息接到生命管线主对话。你可以从手机发消息，在 DSH 里接着聊，也可以让模型把回复发回手机。
 
-### 安装与接入
+### 接入微信或 QQ
 
-在 DSH 插件管理中安装并启用 `dsh-lpipe-chat`。插件需要生命核心，无需先装整合包。要求 DSH `>=0.2.0-rc.2`，Node.js `^22.19 || >=24`。
+1. 在 DSH 的插件管理器安装并启用 `dsh-lpipe-chat`。如果你已安装整套生命管线，启用其中的聊天管线即可。然后绑定 LP 主对话。[安装与绑定指南](https://github.com/Kaczev/dsh-life-pipline#安装与绑定主对话)
+2. 打开 **Lpipe 设置 → 聊天管线**，在微信或 QQ 的设置里点 **扫码接入**。微信使用 iLink，QQ 使用开放平台机器人。用相应的手机应用扫码，按提示确认。如果页面要求配对码，按页面提示填写。
+3. 看到 **已连接** 后，从手机发一条消息。掉线时可以点 **重新连接**。凭据失效或需要换账号时，点 **重新扫码**。
 
-1. 打开 **设置 → Lpipe 设置**，绑定 LP 主对话。
-2. 在聊天设置中填写 Owner 称呼，扫码接入微信或 QQ；需要配对码时按页面提示提交。
-3. 等待状态显示已连接，再从对应平台发送一条消息进行检查。
+### 收发消息
 
-「重新连接」使用已保存的账号信息；账号失效或需要换号时，选择「重新扫码」。请避免其他插件同时接收同一账号的消息。
+- 模型在 DSH 里生成的回复留在 DSH。要让手机收到消息，需要由模型通过聊天管线发送。接入后的消息会带进主对话，主对话空闲时，来信也可以启动一轮对话。
+- **只接收 Owner 的消息** 默认关闭。开启后，管线按平台识别出的 Owner 身份筛选来信。**Owner 名字** 只用于显示。模型只能主动给已验证的 Owner 私聊发消息，也可以在平台允许的范围内回复其他来信。
+- 支持收发文字、图片和文件，具体能力取决于平台。微信通路暂不支持向群聊发送消息或发送表情贴纸。旧消息中的附件可能过期。默认下载目录里的文件保留七天，自定义下载目录里的文件由你管理。
 
-### 日常使用
-
-模型需要实际发送消息，宿主中的普通回复不会自动出现在微信或 QQ。收件人依据平台中的完整身份信息确定，Owner 称呼只用于显示，不能作为身份凭证。
-
-默认会接收其他人的消息；如只想接收主人消息，可开启对应过滤选项。模型的主动消息授权限于已核验的 Owner 私聊，其他参与者可在已有对话中收到回复，平台自身的限制仍然适用。
-
-聊天支持文字、图片和文件，微信群聊发送及贴纸发送不在支持范围内。远端图片或附件过期后，历史记录可能仍在，但原文件未必还能读取。一次发送部分成功时，应先确认结果，避免重复发送。
-
-### 设置与隐私
-
-默认在消息安静 8 秒后合并投递，每次投递后的收集窗口为 14 秒，两项条件都满足才会再次送达。设置页可调整消息合并、输出与下载限额，以及下载保留时间。
-
-默认下载目录中的直属文件保留 7 天，自选目录不在这项自动清理范围内。聊天记录和账号信息保存在宿主侧，可能包含私人内容，请勿公开配置或归档。
-
-主对话忙时，消息会在后续步骤中读取；空闲时，来信可以唤醒主对话。如果平台没有收到回复，请先检查连接状态和模型是否实际发送；扫码画面本身不代表登录完成。
-
-### 致谢与许可
-
-感谢 dsh-im 的作者与贡献者。微信协议实现、二维码加载方式及部分 QQ 回复策略沿用或参考了 dsh-im；来源、适配和 MIT 许可见 [第三方来源清单](https://github.com/Kaczev/dsh-life-pipline/blob/main/components/dsh-lpipe-chat/THIRD_PARTY/MANIFEST.md)。本包采用 AGPL-3.0-or-later，上游版权与许可随包保留。
+聊天管线以 AGPL-3.0-or-later 发布。微信与 QQ 接入基于 dsh-im，保留其 MIT 许可及署名。[第三方来源](https://github.com/Kaczev/dsh-life-pipline/blob/main/components/dsh-lpipe-chat/THIRD_PARTY/MANIFEST.md)
 
 ## English
 
-Connect WeChat iLink and QQ Open Platform bots to DeepSeek Harness. Incoming messages reach the LP main conversation, where the model can reply, read history, view pictures and download attachments.
+Chat Pipeline connects WeChat or QQ to your Life Pipeline main conversation. You can send a message from your phone, pick up the conversation in DSH, or ask the model to send a reply back to your phone.
 
-### Install and connect
+### Connect WeChat or QQ
 
-Install and enable `dsh-lpipe-chat` through DSH plugin management. It requires Life Core, not the aggregate package. Requires DSH `>=0.2.0-rc.2` and Node.js `^22.19 || >=24`.
+1. Install and enable `dsh-lpipe-chat` in the DSH Plugin Manager, or enable Chat if you installed the Life Pipeline bundle. Then bind your LP main conversation. [Installation and binding guide](https://github.com/Kaczev/dsh-life-pipline#install-and-bind-the-main-conversation)
+2. Open **Lpipe 设置 → 聊天管线** and select **扫码接入** in the WeChat or QQ settings. WeChat uses iLink. QQ uses an Open Platform bot. Scan the code in the matching mobile app and confirm. If the page asks for a pairing code, follow the instructions shown there.
+3. When the status shows **已连接** (connected), send a message from your phone. Use **重新连接** to reconnect. If your credentials expire or you want to switch accounts, use **重新扫码** to scan again.
 
-Bind the LP main conversation in **Settings → Lpipe settings**, enter an optional Owner display name, then connect WeChat or QQ by QR login. Submit a pairing code if prompted. Wait for a connected status before sending a test message.
+### Send and receive messages
 
-Reconnect uses saved account information; rescan when credentials expire or you want to switch accounts. Avoid having another plugin receive messages for the same account at the same time.
+- Replies generated in DSH stay in DSH. For a message to reach your phone, the model has to send it through Chat Pipeline. Incoming messages are added to the main conversation and can start a turn when it is idle.
+- **只接收 Owner 的消息** (receive only Owner messages) is off by default. Turn it on to filter messages by the Owner identity verified by the platform. **Owner 名字** is a display name. The model can initiate messages only in a verified Owner's private chat. It can respond to other incoming messages where the platform permits it.
+- The pipeline handles text, images, and files, subject to platform limits. Sending to WeChat groups and sending stickers are currently unavailable. Attachments in older messages can expire. Files in the default download folder are kept for seven days. You manage files in any custom download folder.
 
-### Everyday use
-
-A normal reply inside Harness is not automatically sent to the platform. The model must send it explicitly. Recipients use verified platform identities; an Owner display name alone does not establish identity.
-
-Messages from other people are accepted by default, with an Owner-only option available. Proactive messaging is authorized only to a verified Owner in private chat; other participants may receive replies in existing conversations. Platform restrictions still apply.
-
-Text, pictures and files are supported. WeChat group delivery and stickers are unsupported. Archived references cannot recover remote media that has expired. Check partial delivery results before retrying to avoid duplicates.
-
-### Settings and privacy
-
-The default quiet period is 8 seconds, with a 14-second collection window after delivery. Both conditions must pass before the next delivery. Settings cover batching, output/download limits and download retention.
-
-Direct files in the default download folder expire after 7 days; custom folders are not cleaned by that policy. Account information and message archives remain on the host and may contain private data.
-
-Busy conversations read incoming notices in later steps; idle conversations may be woken. If no reply reaches the platform, check the connection and whether a message was actually sent. A displayed QR code alone does not mean login succeeded.
-
-### Credits and license
-
-Thanks to dsh-im's authors and contributors for the WeChat protocol, QR-loading approach and QQ reply strategies. See the [third-party manifest](https://github.com/Kaczev/dsh-life-pipline/blob/main/components/dsh-lpipe-chat/THIRD_PARTY/MANIFEST.md) for provenance and MIT notices. This package is AGPL-3.0-or-later; upstream notices are included.
+Chat Pipeline is licensed under AGPL-3.0-or-later. The WeChat and QQ integrations build on dsh-im and retain its MIT license and attribution. [Third-party sources](https://github.com/Kaczev/dsh-life-pipline/blob/main/components/dsh-lpipe-chat/THIRD_PARTY/MANIFEST.md)

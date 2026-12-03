@@ -1,6 +1,6 @@
 {
   "name": "dsh-lpipe-tone",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "type": "module",
   "description": "Set a phrase for the model to use in replies to the LP main conversation or all top-level conversations.",
   "license": "AGPL-3.0-or-later",
