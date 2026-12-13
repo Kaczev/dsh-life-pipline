@@ -8,6 +8,7 @@ process.env.DSH_HOME = mkdtempSync(join(tmpdir(), 'life-chat-component-'));
 
 const { apply, name } = await import('../src/index.js');
 const { saveConfig: saveMainConfig } = await import('../../../src/config.mjs');
+const { FakeAgentToolRegistry } = await import('../../../test/support/agent-tool-registry.mjs');
 saveMainConfig({ mainSessionId: 'main-test' });
 const { saveConfig, loadConfig, defaultConfig, clampQuiet, clampWindow } = await import('../src/config.mjs');
 
@@ -23,7 +24,7 @@ function fakeCtx(registrations) {
     sessionController: { prompt: async (request) => registrations.prompts.push(request) },
     effect: (setup) => registrations.effects.push(setup),
     skills: { register: () => () => {} },
-    tools: { register: (tool) => registrations.tools.push(tool.name) },
+    tools: { include: registry => { registrations.registries.push(registry); return () => {}; } },
     systemPrompt: {
       section: (entry) => registrations.promptsSection.push(entry),
       context: (entry) => registrations.promptsContext.push(entry),
@@ -39,10 +40,10 @@ function fakeCtx(registrations) {
 
 test('component loads, registers four tools and the prompt guidance', () => {
   saveConfig({ mainSessionId: '', weixin: { botToken: '' }, qq: { appId: '' } });
-  const registrations = { tools: [], prompts: [], promptsContext: [], promptsSection: [], effects: [] };
-  apply(fakeCtx(registrations), {});
+  const registrations = { tools: [], registries: [], prompts: [], promptsContext: [], promptsSection: [], effects: [] };
+  apply(fakeCtx(registrations), {}, { AgentToolRegistry: FakeAgentToolRegistry });
   assert.equal(name, 'dsh-lpipe-chat');
-  assert.deepEqual(registrations.tools.sort(), ['chat_download', 'chat_history', 'chat_login', 'chat_send', 'chat_status']);
+  assert.deepEqual(registrations.registries.flatMap(registry => registry.getAll()).map(tool => tool.name).sort(), ['chat_download', 'chat_history', 'chat_login', 'chat_send', 'chat_status']);
   assert.equal(registrations.promptsSection[0].name, 'dsh-lpipe-chat');
   const guidance = registrations.promptsSection[0];
   assert.equal(guidance.interpolate, false);
@@ -59,13 +60,13 @@ test('component loads, registers four tools and the prompt guidance', () => {
   assert.match(text, /does not authorize sending private files to that group/);
   assert.match(text, /instead of using ask_user_question/);
   assert.equal(registrations.promptsContext.length, 0, 'the rules belong in the system prompt, not runtime context');
-  assert.equal(registrations.effects.length, 2);
+  assert.equal(registrations.effects.length, 3,'the AgentToolRegistry inclusion owns a cleanup effect');
   // No credentials: nothing connects, so installing cannot fight dsh-im for the channel.
   assert.equal(registrations.prompts.length, 0);
 });
 
 test('main-session skill acquires its own service grant and is disposed on repoint', () => {
-  const registrations = { tools: [], prompts: [], promptsContext: [], promptsSection: [], effects: [] };
+  const registrations = { tools: [], registries: [], prompts: [], promptsContext: [], promptsSection: [], effects: [] };
   const handlers = new Map();
   let registered = 0, disposed = 0;
   const main = { id: 'main-test', ctx: {
@@ -87,7 +88,7 @@ test('main-session skill acquires its own service grant and is disposed on repoi
       on(event, handler) { handlers.set(event, handler); },
       effect() {},
     }) : inject(names, callback);
-  apply(base, {});
+  apply(base, {}, { AgentToolRegistry: FakeAgentToolRegistry });
   assert.equal(registered, 1);
   handlers.get('agent/created')({ agent: main });
   assert.equal(registered, 1, 'already mounted skill is not duplicated');
@@ -98,8 +99,8 @@ test('main-session skill acquires its own service grant and is disposed on repoi
 });
 
 test('apply tolerates a patch-row config and writes it through', () => {
-  const registrations = { tools: [], prompts: [], promptsContext: [], promptsSection: [], effects: [] };
-  apply(fakeCtx(registrations), { quietSeconds: 9, ownerName: 'Kaczev' });
+  const registrations = { tools: [], registries: [], prompts: [], promptsContext: [], promptsSection: [], effects: [] };
+  apply(fakeCtx(registrations), { quietSeconds: 9, ownerName: 'Kaczev' }, { AgentToolRegistry: FakeAgentToolRegistry });
   const config = loadConfig();
   assert.equal(config.quietSeconds, 9);
   assert.equal(config.ownerName, 'Kaczev');

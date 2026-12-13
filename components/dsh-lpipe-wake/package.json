@@ -1,6 +1,6 @@
 {
   "name": "dsh-lpipe-wake",
-  "version": "0.2.14",
+  "version": "0.2.15",
   "description": "Self-wake pipeline for DSH: after you stop for a while, it wakes you in your main session.",
   "type": "module",
   "main": "src/index.js",
@@ -37,8 +37,9 @@
     "directory": "components/dsh-lpipe-wake"
   },
   "dependencies": {
-    "dsh-life-core": "^0.1.0"
+    "dsh-life-core": "^0.1.3"
   },
+  "engines": { "dsh": "^0.3.0-rc.1" },
   "scripts": {
     "test": "node --test \"test/*.test.mjs\"",
     "build-client": "node scripts/build-client.mjs"

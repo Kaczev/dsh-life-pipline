@@ -4,20 +4,24 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import * as memory from 'dsh-lpipe-memory';
+import { refreshAgentToolScopes } from 'dsh-life-core/main-session';
+import { FakeAgentToolRegistry } from '../../../test/support/agent-tool-registry.mjs';
 
-async function host(t) {
+async function host(t, { delaySubagents = false } = {}) {
   const home = await mkdtemp(join(tmpdir(), 'lpipe-memory-host-'));
   const disposers = [];
   t.after(async () => {
     try { for (const dispose of disposers.reverse()) await dispose(); }
     finally { await rm(home, { recursive: true, force: true }); }
   });
-  const tools = new Map(), sections = new Map(), hooks = new Map();
-  let route, mainId = 'main', rootsAvailable = true;
+  const tools = new Map(), sections = new Map(), hooks = new Map(), registries = new Set(), agents = [];
+  let route, mainId = 'main', rootsAvailable = true, delayedSubagents, subagentsCleanup;
   const roots = new Map();
   const makeAgent = (id, parent, session = { id }) => {
     const agent = { id, session };
     roots.set(agent, parent ? roots.get(parent) : agent);
+    agents.push(agent);
+    hooks.get('agent/created')?.({ agent });
     return agent;
   };
   const main = makeAgent('main');
@@ -26,14 +30,19 @@ async function host(t) {
       if (!rootsAvailable || !roots.has(agent)) throw new Error('Agent is not attached');
       return roots.get(agent);
     } },
-    inject(_services, callback) { callback(ctx); },
+    inject(services, callback) {
+      if (delaySubagents && services.includes('subagents')) delayedSubagents = callback;
+      else callback(ctx);
+    },
     effect(callback) { disposers.push(callback()); },
     on(name, callback) { hooks.set(name, callback); },
-    tools: { register(tool, options) { tools.set(tool.name, { tool, ...options }); return () => tools.delete(tool.name); } },
+    agents: { list: () => agents },
+    tools: { include(registry) { registries.add(registry); return () => registries.delete(registry); } },
     systemPrompt: { section(section) { sections.set(section.name, section); return () => sections.delete(section.name); } },
     connection: { fetch: { register(spec) { route = spec; return () => { route = undefined; }; } } },
   };
-  memory.apply(ctx, { home, isMain: value => (typeof value === 'string' ? value : value?.id) === mainId });
+  memory.apply(ctx, { home, isMain: value => (typeof value === 'string' ? value : value?.id) === mainId }, { AgentToolRegistry: FakeAgentToolRegistry });
+  for (const registry of registries) for (const tool of registry.getAll()) tools.set(tool.name, { tool, registry });
   async function rpc(method, payload) {
     const response = await route.fetch(new Request(`http://localhost${route.path}`, {
       method: 'POST', headers: { 'Content-Type': 'application/json; charset=utf-8' },
@@ -48,16 +57,59 @@ async function host(t) {
   }
   const state = await rpc('memory.state', null);
   assert.equal(state.ok, true);
+  function attachSubagents() {
+    assert.equal(typeof delayedSubagents, 'function', 'subagents injection is waiting');
+    const inject = delayedSubagents;
+    delayedSubagents = undefined;
+    const serviceCtx = Object.create(ctx);
+    serviceCtx.effect = effect => {
+      const cleanup = effect();
+      if (typeof cleanup === 'function') {
+        subagentsCleanup = cleanup;
+        disposers.push(() => {
+          if (subagentsCleanup !== cleanup) return;
+          subagentsCleanup = undefined;
+          cleanup();
+        });
+      }
+    };
+    inject(serviceCtx);
+  }
+  function cleanupSubagents() {
+    const cleanup = subagentsCleanup;
+    subagentsCleanup = undefined;
+    cleanup?.();
+  }
   return { tools, sections, hooks, state: state.state, rpc, main, makeAgent,
-    rebind(id) { mainId = id; }, loseRoots() { rootsAvailable = false; } };
+    visible(name, agent) { return [...registries].some(registry => registry.get(name, agent)); },
+    rebind(id) { mainId = id; refreshAgentToolScopes(); }, loseRoots() { rootsAvailable = false; refreshAgentToolScopes(); },
+    attachSubagents, cleanupSubagents };
 }
 
 const update = (id, text) => ({ action: 'update', id, text });
 const remove = id => ({ action: 'remove', id });
 
+test('Late subagents injection refreshes existing Agent tool visibility on ready and cleanup', async t => {
+  const { tools, main, makeAgent, attachSubagents, cleanupSubagents } = await host(t, { delaySubagents: true });
+  const ordinary = makeAgent('ordinary');
+  const { registry, tool } = tools.get('memory_wish');
+  assert.ok(registry.getAll().some(item => item.name === 'memory_wish'), 'the unscoped catalog keeps the registered tool');
+  assert.equal(registry.get('memory_wish', main), undefined, 'without subagents, existing Agents fail closed');
+  assert.equal(registry.get('memory_wish', ordinary), undefined);
+
+  attachSubagents();
+  assert.equal(registry.get('memory_wish', main), tool, 'ready refreshes the existing main Agent immediately');
+  assert.equal(registry.get('memory_wish', ordinary), undefined, 'ready does not expose a main-only tool to another Agent');
+  assert.equal((await tool.execute({}, { agent: main })).ok, true);
+
+  cleanupSubagents();
+  assert.equal(registry.get('memory_wish', main), undefined, 'cleanup hides the tool immediately');
+  assert.equal((await tool.execute({}, { agent: main })).code, 'not_available', 'execution authorization also fails closed');
+});
+
 test('Host scopes prompts and tools to live top-level agents and applies scope changes immediately', async t => {
   const { tools, sections, hooks, state, rpc, rebind, main, makeAgent, loseRoots } = await host(t);
-  assert.deepEqual([...hooks.keys()], ['agent/pre-step']);
+  assert.deepEqual([...hooks.keys()], ['agent/pre-step', 'agent/created']);
   assert.equal(state.allSessions, false);
   const wishes = tools.get('memory_wish'), settings = tools.get('memory_setting');
   const wishPrompt = sections.get('dsh-lpipe-memory/wishes'), settingPrompt = sections.get('dsh-lpipe-memory/settings');
@@ -65,13 +117,19 @@ test('Host scopes prompts and tools to live top-level agents and applies scope c
   const fork = makeAgent('fork', undefined, { id: 'fork', header: { parentSession: main.session.id } });
   const detached = { ...main };
   const assertScope = (agent, wish, setting = wish) => {
-    assert.equal(wishes.when({ agent }), wish);
-    assert.equal(settings.when({ agent }), setting);
+    if (agent === undefined) {
+      assert.ok(wishes.registry.getAll().some(tool => tool.name === 'memory_wish'), 'the unscoped catalog lists registered tools');
+      assert.ok(settings.registry.getAll().some(tool => tool.name === 'memory_setting'));
+    } else {
+      assert.equal(Boolean(wishes.registry.get('memory_wish', agent)), wish, `${agent?.id ?? agent}: wish tool visibility`);
+      assert.equal(Boolean(settings.registry.get('memory_setting', agent)), setting, `${agent?.id ?? agent}: settings tool visibility`);
+    }
     assert.equal(Boolean(wishPrompt.text({ scope: agent })), wish);
     assert.equal(Boolean(settingPrompt.text({ scope: agent })), setting);
   };
   assertScope(main, true);
   for (const agent of [ordinary, fork, child, detached, main.id, undefined]) assertScope(agent, false);
+  assert.equal((await wishes.tool.execute({}, {})).code, 'not_available','an unscoped listing does not authorize execution without an Agent');
   assert.match(wishPrompt.text({ scope: main }), /^## Wishes\n/);
   assert.match(settingPrompt.text({ scope: main }), /across unrelated conversations\. Save them only if they meet that test\./);
   const recollections = sections.get('dsh-lpipe-memory/recollections').text({ scope: main });
@@ -123,15 +181,15 @@ test('Host scopes prompts and tools to live top-level agents and applies scope c
   assert.equal((await settings.tool.execute(update('shared', 'not saved'), { agent: ordinary })).code, 'not_available');
   const { entries: _entries, ...config } = state.wishes;
   assert.equal((await rpc('memory.mutate', { kind: 'wishes', action: 'configure', config: { ...config, enabled: false } })).ok, true);
-  assert.equal(wishes.when({ agent: main }), false);
+  assert.equal(Boolean(wishes.registry.get('memory_wish', main)), false);
   assert.equal(wishPrompt.text({ scope: main }), '');
-  assert.equal(settings.when({ agent: main }), true);
+  assert.equal(Boolean(settings.registry.get('memory_setting', main)), true);
   assert.equal((await wishes.tool.execute({}, { agent: main })).code, 'not_available');
   assert.equal((await rpc('memory.mutate', { kind: 'wishes', action: 'add', text: 'Still editable' })).ok, true);
   rebind(ordinary.id);
-  assert.equal(settings.when({ agent: main }), false);
+  assert.equal(Boolean(settings.registry.get('memory_setting', main)), false);
   assert.equal((await settings.tool.execute(update('old', 'not saved'), { agent: main })).code, 'not_available');
-  assert.equal(settings.when({ agent: ordinary }), true);
+  assert.equal(Boolean(settings.registry.get('memory_setting', ordinary)), true);
   assert.match(settingPrompt.text({ scope: ordinary }), /^## Settings\n/);
   rebind(child.id);
   assertScope(child, false);
@@ -427,7 +485,7 @@ test('Recollections browse independently of selection, scope, and catalog admiss
   assert.equal((await b.scene({ scene: 'first', remove: true })).ok, false);
   assert.equal((await rpc('memory.mutate', { kind: 'recollections', action: 'configure', config: { ...config, enabled: false } })).ok, true);
   assert.equal(sections.get('dsh-lpipe-memory/recollections').text({ scope: a.agent }), '');
-  for (const n of ['memory_scene', 'memory_recollection']) assert.equal(tools.get(n).when({ agent: a.agent }), false);
+  for (const n of ['memory_scene', 'memory_recollection']) assert.equal(tools.get(n).registry.get(n, a.agent), undefined);
   const unavailable = await a.next();
   assert.match(unavailable, /\(unavailable\)/);
   assert.doesNotMatch(unavailable, /short-name|scene="first"|No scene is selected/);

@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { apply } from '../src/index.js';
 import { saveConfig } from '../../../src/config.mjs';
+import { FakeAgentToolRegistry } from '../../../test/support/agent-tool-registry.mjs';
 
 test('wake guidance has a level-two heading and follows only the current main session', t => {
   const before = process.env.DSH_HOME;
@@ -17,7 +18,7 @@ test('wake guidance has a level-two heading and follows only the current main se
   let section;
   apply({ on() {}, logger: { warn() {}, info() {} }, effect() {}, inject(keys, fn) {
     if (keys.includes('systemPrompt')) fn({ systemPrompt: { section(value) { section = value; } } });
-  } });
+  } }, {}, { AgentToolRegistry: FakeAgentToolRegistry });
   const text = id => section.text({ scope: { id, parentSession: 'main' } });
   assert.equal(text('main'), '');
   saveConfig({ mainSessionId: 'main' });

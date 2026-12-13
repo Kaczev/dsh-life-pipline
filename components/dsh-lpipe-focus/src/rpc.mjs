@@ -5,7 +5,7 @@ export const FOCUS_RPC_ENDPOINT = 'dsh-lpipe-focus';
 const isRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const failure = (code, message, details = {}) => ({ ok: false, error: { code, message, details } });
 
-export function createFocusRpcHandler({ load, save }) {
+export function createFocusRpcHandler({ load, save, onScopeChanged = () => {} }) {
   return async (method, payload) => {
     try {
       if (method === 'focus.config') {
@@ -15,7 +15,9 @@ export function createFocusRpcHandler({ load, save }) {
         return { ok: true, value: { config: load(), defaults: { ...DEFAULT_CONFIG } } };
       }
       if (method === 'focus.config.save') {
-        return { ok: true, value: { config: save(payload) } };
+        const config = save(payload);
+        onScopeChanged();
+        return { ok: true, value: { config } };
       }
       return failure('focus/unknown-method', 'Unknown method.');
     } catch (error) {

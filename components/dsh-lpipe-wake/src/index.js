@@ -1,4 +1,4 @@
-import { isMainSession, registerMainTool, registerMainSection } from 'dsh-life-core/main-session';
+import { createAgentToolRegistrar, isMainSession, registerMainTool, registerMainSection, withAgentToolRegistry } from 'dsh-life-core/main-session';
 import { createSettingsFeedback } from './feedback.mjs';
 import { appendDiagnostic } from 'dsh-life-core/diagnostics';
 import { join } from 'node:path';
@@ -31,7 +31,10 @@ function loggerFor(ctx) {
  */
 import { registerDependencies } from 'dsh-life-core/dependencies';
 
-export function apply(ctx) {
+export function apply(ctx, _config = {}, internals = {}) {
+  if (typeof internals.AgentToolRegistry !== 'function') {
+    return withAgentToolRegistry(internals, AgentToolRegistry => apply(ctx, _config, { ...internals, AgentToolRegistry }));
+  }
   registerDependencies(ctx);
   const log = loggerFor(ctx);
 
@@ -111,13 +114,14 @@ export function apply(ctx) {
         setNaturalLock: (until) => runner?.setNaturalLock(until),
       },
     });
-    for (const tool of tools) {
-      try {
-        registerMainTool(toolsCtx, tool);
-      } catch (error) {
-        log.warn(`[life-wake] could not register ${tool.name}: ${error?.message ?? error}`);
+    toolsCtx.effect(() => {
+      const registrar = createAgentToolRegistrar(toolsCtx, internals.AgentToolRegistry);
+      for (const tool of tools) {
+        try { registerMainTool(registrar, tool); }
+        catch (error) { log.warn(`[life-wake] could not register ${tool.name}: ${error?.message ?? error}`); }
       }
-    }
+      return () => registrar.dispose();
+    });
   });
 
   ctx.inject(['systemPrompt'], (promptCtx) => {

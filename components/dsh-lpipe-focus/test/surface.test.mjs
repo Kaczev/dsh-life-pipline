@@ -5,10 +5,12 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { configPath } from 'dsh-life-core/internal/paths';
+import { refreshAgentToolScopes } from 'dsh-life-core/main-session';
 import { apply } from '../src/index.js';
 import { DEFAULT_CONFIG, saveConfig } from '../src/config.mjs';
 import { FOCUS_SOURCE_KIND } from '../src/render.mjs';
 import { FOCUS_TOOL_NAME, FocusToolArgsError, validateFocusEquateArgs } from '../src/tools.mjs';
+import { FakeAgentToolRegistry } from '../../../test/support/agent-tool-registry.mjs';
 
 const SURFACE_TYPES = new Set([
   'system/message',
@@ -191,7 +193,10 @@ function createPluginHarness() {
   const focusDir = join(dshHome, 'life-focus');
   let currentNow = 1_700_000_000_000;
   const preStepListeners = [];
+  const createdListeners = [];
   const registeredTools = new Map();
+  const registries = new Set();
+  const agents = [];
   const sections = [];
   const routes = [];
   const disposers = [];
@@ -205,6 +210,7 @@ function createPluginHarness() {
     } },
     on(event, fn, opts) {
       if (event === 'agent/pre-step') preStepListeners.push({ fn, opts });
+      if (event === 'agent/created') createdListeners.push(fn);
       return () => {};
     },
     inject(keys, fn) {
@@ -217,11 +223,12 @@ function createPluginHarness() {
       return d;
     },
     tools: {
-      register(tool, options) {
-        registeredTools.set(tool.name, { tool, options });
-        return () => registeredTools.delete(tool.name);
+      include(registry) {
+        registries.add(registry);
+        return () => registries.delete(registry);
       },
     },
+    agents: { list: () => agents },
     systemPrompt: {
       section(sec) {
         sections.push(sec);
@@ -241,9 +248,22 @@ function createPluginHarness() {
     },
   };
 
-  apply(ctx, { root: focusDir, now: () => currentNow });
+  class TrackingAgentToolRegistry extends FakeAgentToolRegistry {
+    register(tool) {
+      const unregister = super.register(tool);
+      registeredTools.set(tool.name, { tool, registry: this });
+      return () => { unregister(); registeredTools.delete(tool.name); };
+    }
+  }
+  apply(ctx, { root: focusDir, now: () => currentNow }, { AgentToolRegistry: TrackingAgentToolRegistry });
+
+  const addAgent = agent => {
+    if (!agents.includes(agent)) agents.push(agent);
+    for (const listener of createdListeners) listener({ agent });
+  };
 
   const runPreStep = async (agent, messages = [], { turn = 1, step = 1, signal = new AbortController().signal, nextDecision } = {}) => {
+    addAgent(agent);
     const handler = preStepListeners[0].fn;
     return handler(
       { agent, messages, turn, step, signal },
@@ -261,7 +281,17 @@ function createPluginHarness() {
   return {
     dshHome,
     focusDir,
-    bindMain,
+    bindMain(id) { bindMain(id); refreshAgentToolScopes(); },
+    addAgent,
+    async saveFocusConfig(patch) {
+      const route = routes.find(item => item.path === '/api/dsh-lpipe-focus');
+      const response = await route.fetch(new Request('http://localhost/api/dsh-lpipe-focus', {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ type: 'client-request', rpcId: 'focus-scope', method: 'dsh-lpipe-focus', payload: { method: 'focus.config.save', payload: patch } }),
+      }));
+      return response.json();
+    },
+    hasTool(name, agent) { return [...registries].some(registry => registry.get(name, agent)); },
     owners,
     setNow: (ms) => { currentNow = ms; },
     getNow: () => currentNow,
@@ -449,13 +479,14 @@ test('active compaction lock avoidance, stale pre-seed lock handling, and strict
     const grandchild = { id: 'grandchild', session: new FakeSession('grandchild') };
     h.owners.set(childAgent, mainAgent);
     h.owners.set(grandchild, mainAgent);
+    for (const agent of [mainAgent, otherAgent, childAgent, grandchild]) h.addAgent(agent);
 
     // Tool visibility & execution gate + prompt section isolation
-    const { tool, options } = h.registeredTools.get(FOCUS_TOOL_NAME);
-    assert.equal(options.when({ agent: mainAgent }), true);
-    assert.equal(options.when({ agent: otherAgent }), false);
-    assert.equal(options.when({ agent: childAgent }), true);
-    assert.equal(options.when({ agent: grandchild }), true);
+    const { tool, registry } = h.registeredTools.get(FOCUS_TOOL_NAME);
+    assert.ok(registry.get(FOCUS_TOOL_NAME, mainAgent));
+    assert.equal(registry.get(FOCUS_TOOL_NAME, otherAgent), undefined);
+    assert.ok(registry.get(FOCUS_TOOL_NAME, childAgent));
+    assert.ok(registry.get(FOCUS_TOOL_NAME, grandchild));
     assert.match(h.sections[0].text({ scope: grandchild }), /focus_equate/);
     seedBaseLayer(grandchild.session);
     appendSurface(grandchild.session, 'user/message', userMsg('Inspect the nested task.'));
@@ -498,33 +529,36 @@ test('active compaction lock avoidance, stale pre-seed lock handling, and strict
 
     // Rebinding main session dynamically isolates previous main session immediately
     h.bindMain('other-session');
-    assert.equal(options.when({ agent: mainAgent }), false);
-    assert.equal(options.when({ agent: otherAgent }), true);
+    assert.equal(registry.get(FOCUS_TOOL_NAME, mainAgent), undefined);
+    assert.ok(registry.get(FOCUS_TOOL_NAME, otherAgent));
     assert.equal(section.text({ scope: mainAgent }), '');
     assert.match(section.text({ scope: otherAgent }), /focus_equate/);
 
-    assert.equal(options.when({ agent: childAgent }), false, 'child follows the rebound main session');
+    assert.equal(registry.get(FOCUS_TOOL_NAME, childAgent), undefined, 'child follows the rebound main session');
     // Turning subagent inheritance off leaves the all-top-level setting independent.
-    saveConfig({ allSessions: true }, h.focusDir);
-    assert.equal(options.when({ agent: mainAgent }), true, 'former main session now admitted via allSessions');
-    assert.equal(options.when({ agent: otherAgent }), true);
+    assert.equal((await h.saveFocusConfig({ allSessions: true })).result.ok, true);
+    assert.ok(registry.get(FOCUS_TOOL_NAME, mainAgent), 'former main session now admitted via allSessions');
+    assert.ok(registry.get(FOCUS_TOOL_NAME, otherAgent));
     assert.match(section.text({ scope: mainAgent }), /focus_equate/);
-    assert.equal(options.when({ agent: childAgent }), true);
+    assert.ok(registry.get(FOCUS_TOOL_NAME, childAgent));
     const unmanaged = { ...childAgent, session: childSession };
-    assert.equal(options.when({ agent: unmanaged }), false, 'matching ids are not proof of ownership');
-    saveConfig({ includeSubagents: false }, h.focusDir);
+    h.addAgent(unmanaged);
+    assert.equal(registry.get(FOCUS_TOOL_NAME, unmanaged), undefined, 'matching ids are not proof of ownership');
+    assert.equal((await h.saveFocusConfig({ includeSubagents: false })).result.ok, true);
     assert.equal((await h.runPreStep(grandchild, [userMsg('x'.repeat(20000))])).messages.length, 1);
     for (const sub of [
       childAgent, grandchild,
       { id: 'spawn-sub', options: { subagentDepth: 1 }, session: new FakeSession('spawn-sub') },
       { id: 'resumed-sub', session: Object.assign(new FakeSession('resumed-sub'), { header: { origin: 'subagent', delegationDepth: 1 } }) },
     ]) {
-      assert.equal(options.when({ agent: sub }), false, 'subagent must stay isolated even when allSessions is true');
+      h.addAgent(sub);
+      assert.equal(registry.get(FOCUS_TOOL_NAME, sub), undefined, 'subagent must stay isolated even when allSessions is true');
       assert.equal(section.text({ scope: sub }), '');
       assert.throws(() => tool.execute({ key: 'k', supersedes: [], conclusions: point('v') }, { agent: sub }), /not enabled/);
     }
     const thirdSession = new FakeSession('third-session');
     const thirdAgent = { id: 'third-session', session: thirdSession };
+    h.addAgent(thirdAgent);
     seedBaseLayer(thirdSession);
     thirdSession.append('user/message', userMsg('Start non-main task'), { surfaceOp: 'append' });
     thirdSession.append('assistant/message', assistantToolCallMsg(1, 1, [{ id: 't-read', name: 'read', args: { file_path: 'big.txt' } }]), { surfaceOp: 'append' });
@@ -533,8 +567,8 @@ test('active compaction lock avoidance, stale pre-seed lock handling, and strict
     assert.equal(thirdDecision.messages.length, 1, 'non-main top-level session receives focus nudge when allSessions is true');
 
     // Turning allSessions back off immediately restores LP main-session-only isolation
-    saveConfig({ allSessions: false }, h.focusDir);
-    assert.equal(options.when({ agent: thirdAgent }), false);
+    assert.equal((await h.saveFocusConfig({ allSessions: false })).result.ok, true);
+    assert.equal(registry.get(FOCUS_TOOL_NAME, thirdAgent), undefined);
     assert.equal(section.text({ scope: thirdAgent }), '');
 
     assert.equal(existsSync(join(h.dshHome, 'life-memory')), false, 'must never touch or create life-memory');

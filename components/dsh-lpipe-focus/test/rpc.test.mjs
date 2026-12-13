@@ -25,10 +25,12 @@ test('RPC route handles config read/save, preserves unknown keys, and validates 
   const root = mkdtempSync(join(tmpdir(), 'lpipe-focus-rpc-'));
   try {
     let route = null;
+    let scopeRefreshes = 0;
     const disposer = () => {};
     const handle = createFocusRpcHandler({
       load: () => loadConfig(root),
       save: (patch) => saveConfig(patch, root),
+      onScopeChanged: () => scopeRefreshes++,
     });
     const returnedDisposer = registerFocusRpc(
       { connection: { fetch: { register(r) { route = r; return disposer; } } } },
@@ -49,9 +51,12 @@ test('RPC route handles config read/save, preserves unknown keys, and validates 
     });
 
     await call(envelope('focus.config.save', { allSessions: true }));
+    assert.equal(scopeRefreshes, 1);
     const scope = await call(envelope('focus.config.save', { includeSubagents: false }));
+    assert.equal(scopeRefreshes, 2);
     assert.deepEqual(scope.result.value.config, { ...DEFAULT_CONFIG, allSessions: true, includeSubagents: false });
     const updated = await call(envelope('focus.config.save', { idleMinutes: 45, compactChars: 500000 }));
+    assert.equal(scopeRefreshes, 3);
     assert.deepEqual(updated.result.value.config, { ...scope.result.value.config, idleMinutes: 45, compactChars: 500000 });
     assert.deepEqual((await call(envelope('focus.config'))).result.value.config, updated.result.value.config);
 
@@ -70,6 +75,7 @@ test('RPC route handles config read/save, preserves unknown keys, and validates 
       const res = await call(envelope('focus.config.save', bad));
       assert.equal(res.result.ok, false);
     }
+    assert.equal(scopeRefreshes, 3,'rejected saves do not publish a scope refresh');
 
     // Bad envelopes
     for (const badEnv of [

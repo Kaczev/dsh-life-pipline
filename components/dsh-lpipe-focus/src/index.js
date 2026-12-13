@@ -1,5 +1,5 @@
 import { join } from 'node:path';
-import { isMainSession, registerMainSection } from 'dsh-life-core/main-session';
+import { createAgentToolRegistrar, isMainSession, registerMainSection, withAgentToolRegistry } from 'dsh-life-core/main-session';
 import { registerDependencies } from 'dsh-life-core/dependencies';
 import { appendDiagnostic, DIAGNOSTIC_MAX_BYTES } from 'dsh-life-core/diagnostics';
 import { focusRoot, loadConfig, saveConfig } from './config.mjs';
@@ -25,29 +25,23 @@ export function createFocusSessionGate(root, rootOf) {
   };
 }
 
-export function registerFocusTool(ctx, tool, allowed) {
-  return ctx.tools.register(
-    {
-      ...tool,
-      execute(args, exec) {
-        if (!allowed(exec?.agent)) {
-          throw new Error(`${tool.name} is not enabled for this session`);
-        }
-        return tool.execute(args, exec);
-      },
-    },
-    { when: ({ agent }) => allowed(agent) },
-  );
+export function registerFocusTool(registrar, tool, allowed) {
+  return registrar.register(tool, allowed, { denialMessage: `${tool.name} is not enabled for this session` });
 }
 
-export function apply(ctx, options = {}) {
+export function apply(ctx, options = {}, internals = {}) {
+  if (typeof internals.AgentToolRegistry !== 'function') {
+    return withAgentToolRegistry(internals, AgentToolRegistry => apply(ctx, options, { ...internals, AgentToolRegistry }));
+  }
   registerDependencies(ctx);
   const root = options.root ?? focusRoot();
   let rootOf;
+  let toolRegistrar;
   ctx.inject(['subagents'], (scopeCtx) => {
     scopeCtx.effect(() => {
       rootOf = agent => scopeCtx.subagents.rootOf(agent);
-      return () => { rootOf = undefined; };
+      toolRegistrar?.refresh();
+      return () => { rootOf = undefined; toolRegistrar?.refresh(); };
     });
   });
   const allowed = options.allowed ?? createFocusSessionGate(root, agent => rootOf?.(agent));
@@ -81,7 +75,12 @@ export function apply(ctx, options = {}) {
 
   ctx.inject(['tools'], (toolsCtx) => {
     const tool = createFocusEquateTool({ onDiagnostic: writeDiagnostic });
-    toolsCtx.effect(() => registerFocusTool(toolsCtx, tool, allowed));
+    toolsCtx.effect(() => {
+      const registrar = createAgentToolRegistrar(toolsCtx, internals.AgentToolRegistry);
+      toolRegistrar = registrar;
+      registerFocusTool(registrar, tool, allowed);
+      return () => { if (toolRegistrar === registrar) toolRegistrar = undefined; registrar.dispose(); };
+    });
   });
 
   ctx.inject(['systemPrompt'], (promptCtx) => {
@@ -97,6 +96,7 @@ export function apply(ctx, options = {}) {
     const handle = createFocusRpcHandler({
       load: () => loadConfig(root),
       save: (patch) => saveConfig(patch, root),
+      onScopeChanged: () => toolRegistrar?.refresh(),
     });
     connectionCtx.effect(() => registerFocusRpc(connectionCtx, handle));
   });

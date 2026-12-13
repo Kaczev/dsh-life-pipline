@@ -7,6 +7,7 @@ import { loadConfig, saveConfig, updateConfig } from '../src/config.mjs';
 import { createChatRpcHandler } from '../src/rpc.mjs';
 import { QqChannel } from '../src/qq/channel.mjs';
 import { apply } from '../src/index.js';
+import { FakeAgentToolRegistry } from '../../../test/support/agent-tool-registry.mjs';
 
 function isolated(t) {
   const before = process.env.DSH_HOME;
@@ -51,7 +52,7 @@ test('chat section is main-only, follows reassignment and dynamically reads Owne
   const ctx = { logger: { warn() {}, info() {} }, effect() {}, inject(keys, fn) {
     if (keys.includes('systemPrompt')) fn({ systemPrompt: { section(value) { section = value; } } });
   } };
-  apply(ctx);
+  apply(ctx, {}, { AgentToolRegistry: FakeAgentToolRegistry });
   const text = id => section.text({ scope: { id, parentSession: 'main' } });
   assert.equal(text('main'), ''); setMain('main');
   assert.match(text('main'), /Legacy/);

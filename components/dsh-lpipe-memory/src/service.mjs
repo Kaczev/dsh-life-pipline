@@ -28,7 +28,7 @@ function toolFailure(error, warn, state) {
   return failure(error, warn);
 }
 
-export function createMemoryService({ opened, allowedInState, warn = () => {} }) {
+export function createMemoryService({ opened, allowedInState, warn = () => {}, onScopeChanged = () => {} }) {
   let store;
   let live = true;
   const ready = opened.then(value => { store = value; return value; });
@@ -129,7 +129,7 @@ export function createMemoryService({ opened, allowedInState, warn = () => {} })
           else if (method === 'memory.mutate') validateUiInput(payload);
           else if (typeof payload !== 'boolean') return invalid('Expected a boolean for model text headroom.');
           const value = await ready;
-          return await value.transact(state => {
+          const result = await value.transact(state => {
             if (!live) return { ok: false, code: 'store_closed', message: 'Memory is closed.' };
             if (method === 'memory.mutate') applyUiMutation(state, payload);
             else if (method === 'memory.setModelTextHeadroom') state.modelTextHeadroom = payload;
@@ -137,6 +137,10 @@ export function createMemoryService({ opened, allowedInState, warn = () => {} })
             else state.sharedLists[payload.kind] = payload.enabled;
             return { ok: true, state: publicState(state) };
           });
+          if (result.ok && (method === 'memory.setScope' || method === 'memory.mutate')) {
+            try { onScopeChanged(); } catch { /* scope persistence must not depend on registry refresh */ }
+          }
+          return result;
         }
         return invalid('Unknown Memory method.');
       } catch (error) {

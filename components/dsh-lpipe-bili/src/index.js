@@ -1,4 +1,4 @@
-import { registerMainTool, registerMainSection } from 'dsh-life-core/main-session';
+import { createAgentToolRegistrar, registerMainTool, registerMainSection, withAgentToolRegistry } from 'dsh-life-core/main-session';
 import { join } from 'node:path';
 import { BiliApi } from './api.mjs';
 import { createLogin } from './login.mjs';
@@ -11,7 +11,10 @@ export const name='dsh-lpipe-bili';
 export const inject=['tools','credentials','attachments','connection','configEditor'];
 import { registerDependencies } from 'dsh-life-core/dependencies';
 
-export function apply(ctx,config={}) {
+export function apply(ctx,config={},internals={}) {
+  if (typeof internals.AgentToolRegistry !== 'function') {
+    return withAgentToolRegistry(internals, AgentToolRegistry => apply(ctx, config, { ...internals, AgentToolRegistry }));
+  }
   registerDependencies(ctx);
   ctx.inject(['systemPrompt'], promptCtx => {
     promptCtx.effect(() => registerMainSection(promptCtx, {
@@ -33,8 +36,11 @@ export function apply(ctx,config={}) {
   ctx.effect(()=>registerRpc(ctx,{login,status,getRetention:()=>retentionDays(config),setRetention:async value=>{const days=retentionDays({downloadRetentionDays:value});await ctx.configEditor.edit(ctx.fiber.entry,current=>({...current,downloadRetentionDays:days}));return {downloadRetentionDays:days};}}));
   const watch=createWatch({api,login,directory,active,saveImages,signal:controller.signal});
   const site = createSiteMedia({api, watch, saveImages:items=>ctx.attachments.saveImages(items)});
-  for (const tool of createTools({api, login, status, saveQr, watch, site, signal:controller.signal})) {
-    ctx.effect(()=>registerMainTool(ctx,tool));
-  }
+  const tools=createTools({api, login, status, saveQr, watch, site, signal:controller.signal});
+  ctx.effect(()=>{
+    const registrar=createAgentToolRegistrar(ctx,internals.AgentToolRegistry);
+    for(const tool of tools) registerMainTool(registrar,tool);
+    return ()=>registrar.dispose();
+  });
   ctx.effect(()=>{const cleanup=()=>cleanupDownloads(directory,retentionDays(config),active).catch(()=>{});void cleanup();const timer=setInterval(cleanup,3600000);timer.unref?.();return ()=>{clearInterval(timer);controller.abort();login.auth.dispose();};});
 }

@@ -2,9 +2,9 @@
 
 聚焦管线只依赖生命核心。开始下一段实质工作前，在单个会话内用等效层替代已经得出结果的工作区间。默认作用于 LP 主会话及其子智能体；范围和整理阈值可在「Lpipe 设置」中调整。
 
-- [src/index.js](src/index.js)：宿主装配、会话门禁、工具与系统提示词注册、`agent/pre-step` 挂载及诊断写入。
+- [src/index.js](src/index.js)：宿主装配、会话门禁、AgentToolRegistry 工具范围与系统提示词注册、`agent/pre-step` 挂载及诊断写入。
 - [src/config.mjs](src/config.mjs)：两个作用域开关与三项数值的默认值、校验、损坏文件保护与原子保存。
-- [src/rpc.mjs](src/rpc.mjs)：`focus.config` 与 `focus.config.save` 接口。
+- [src/rpc.mjs](src/rpc.mjs)：`focus.config` 与 `focus.config.save` 接口；有效保存后即时刷新 Agent 工具范围。
 - [src/tools.mjs](src/tools.mjs)：`focus_equate` 的条目结构、会话内键与显式覆盖校验，以及从调用回执和待办来源恢复条目。
 - [src/render.mjs](src/render.mjs)：等效层正文、独立待办与下一步提示、跨轮工作量与上下文压力提醒。
 - [README.md](README.md) 是中英使用指南，介绍长对话中的聚焦行为、生效范围和面板设置。

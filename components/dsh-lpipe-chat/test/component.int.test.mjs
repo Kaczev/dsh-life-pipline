@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 
 import { apply } from '../src/index.js';
+import { FakeAgentToolRegistry } from '../../../test/support/agent-tool-registry.mjs';
 
 /**
  * A stand-in for the Cordis context: just enough service registration to prove
@@ -13,6 +14,7 @@ import { apply } from '../src/index.js';
 function fakeContext() {
   const state = {
     tools: [],
+    registries: [],
     prompt: [],
     promptContext: [],
     effects: [],
@@ -33,7 +35,7 @@ function fakeContext() {
     },
     skills: { register: (skill) => { state.skill = skill; return () => {}; } },
     tools: {
-      register: (tool) => state.tools.push(tool),
+      include: registry => { state.registries.push(registry); return () => {}; },
     },
     systemPrompt: {
       section: (value) => state.prompt.push(value),
@@ -86,9 +88,9 @@ function rpcBody(method, payload) {
 test('the component registers tools, the page route and the prompt guidance', async () => {
   await withHome(async () => {
     const { ctx, state } = fakeContext();
-    apply(ctx, { mainSessionId: 'session-x', ownerName: 'Kaczev' });
+    apply(ctx, { mainSessionId: 'session-x', ownerName: 'Kaczev' }, { AgentToolRegistry: FakeAgentToolRegistry });
 
-    assert.deepEqual(state.tools.map((tool) => tool.name).sort(),
+    assert.deepEqual(state.registries.flatMap(registry => registry.getAll()).map((tool) => tool.name).sort(),
       ['chat_download', 'chat_history', 'chat_login', 'chat_send', 'chat_status']);
     assert.equal(state.routes.length, 1);
     assert.equal(state.routes[0].path, '/api/dsh-lpipe-chat');

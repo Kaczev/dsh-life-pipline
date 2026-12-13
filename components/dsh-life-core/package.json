@@ -1,6 +1,6 @@
 {
   "name": "dsh-life-core",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "Shared settings, main-session isolation and activity services for Life Pipline.",
   "license": "AGPL-3.0-or-later",
   "type": "module",
@@ -27,7 +27,8 @@
     "./package.json": "./package.json"
   },
   "scripts": {"build-client": "node scripts/build-client.mjs"},
-  "engines": {"node": "^22.19 || >=24", "dsh": ">=0.2.0-rc.2"},
+  "dependencies": {"@deepseek-ai/dsh-tools": "0.3.0-rc.1"},
+  "engines": {"node": "^22.19 || >=24", "dsh": "^0.3.0-rc.1"},
   "dsh": {
     "bundle": {"patch": "./cordis.patch.yml"},
     "client": {"inject": ["@deepseek-ai/dsh-client-ui-settings", "@deepseek-ai/dsh-client-ui-slots"], "platform": "web"}

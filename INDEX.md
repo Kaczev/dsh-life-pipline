@@ -15,12 +15,12 @@
 - [README.md](README.md)：中英安装指南、七条管线职责与依赖、主对话配置及常见问题；各组件的 README 面向普通用户介绍功能、安装设置、注意事项与许可致谢。
 - [package.json](package.json)：包名、`icon`、兼容 `exports`、聚合依赖与 `dsh.bundle`。
 - [cordis.patch.yml](cordis.patch.yml)：聚合入口自己的挂载行；各独立 bundle 通过管理服务选择，不重复插入。
-- [components/dsh-life-core/client/panel.js](components/dsh-life-core/client/panel.js) 提供「Lpipe 设置」容器、主会话标记及「设为 LP 主对话」会话菜单（`lp-set-main-session`，保存复用公共 RPC），构建产物为 `lib/client.js`。
+- [components/dsh-life-core/client/panel.js](components/dsh-life-core/client/panel.js) 提供「Lpipe 设置」容器、主会话标记及「设为 LP 主对话」会话菜单（`lp-set-main-session`，保存复用公共 RPC 并即时刷新 Agent 工具范围），构建产物为 `lib/client.js`。
 - [scripts/build-client.mjs](scripts/build-client.mjs)：兼容转发到核心的客户端构建脚本。
 - [scripts/install-local.mjs](scripts/install-local.mjs)：按核心的组件清单，把整合包、核心与七条管线以 link 方式装进本机 profile，并列进 `dsh.profile.bundles`。
 - [scripts/test.mjs](scripts/test.mjs)：默认运行根测试，以及核心和七条现行管线的测试；旧星图和回忆的专属测试不计入默认套件。
 - [src/rpc.mjs](src/rpc.mjs)：公共配置与已有工作区列表、工作区选择即时持久化与失效清空、独立身份的空白 LP 主会话创建及绑定重试（只改名身份匹配的按钮创建会话）；[创建回归](test/create-main.test.mjs)，[局部设计](不入库/设计/lp-create-main-session.html)。
-- [src/main-session.mjs](src/main-session.mjs)：动态主会话门禁、工具可见性与执行复核、系统提示词隔离；[回归](test/main-session.test.mjs)。
+- [src/main-session.mjs](src/main-session.mjs)：`AgentToolRegistry` 工具可见性、Agent 创建时同步、配置变更广播与执行复核、系统提示词隔离；[回归](test/main-session.test.mjs)。
 - [src/diagnostics.mjs](src/diagnostics.mjs)：四类诊断日志共用的 2 MiB 完整记录尾部保留；[测试](test/diagnostics.test.mjs)。
 - [跨管线保存按钮回归](test/save-buttons.test.mjs)检查初始、有效改动、改回原值和保存成功时的按钮状态。
 - [test/panel.test.mjs](test/panel.test.mjs)：公共页容器的注册与渲染回归。

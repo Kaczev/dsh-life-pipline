@@ -3,9 +3,9 @@ import assert from 'node:assert/strict';
 import { createPipelineRpcHandler } from '../src/rpc.mjs';
 
 test('empty LP session creates only in an existing workspace and binds without prompting', async () => {
-  let config = {mainSessionId:'old',unknown:42}, count=0, fail=true, createdId;
+  let config = {mainSessionId:'old',unknown:42}, count=0, fail=true, createdId, notifications=0;
   const w={id:'w',title:'Work',path:'C:/Work',status:async()=> 'ok'};
-  const handle=createPipelineRpcHandler({getConfig:()=>config,update:f=>{if(fail)throw Error('disk');config=f(config);},
+  const handle=createPipelineRpcHandler({getConfig:()=>config,update:f=>{if(fail)throw Error('disk');config=f(config);},onMainSessionChanged:()=>notifications++,
     workspaces:{list:()=>[w],get:id=>id==='w'?w:undefined},
     renameSession: async request=>assert.deepEqual(request,{sessionId:createdId,title:'LP 主会话'}),
     createSession:async request=>{assert.equal(request.workspaceId,'w');assert.match(request.sessionId,/^session-[\da-f-]{36}$/);createdId=request.sessionId;count++;return{sessionId:createdId};}});
@@ -13,10 +13,11 @@ test('empty LP session creates only in an existing workspace and binds without p
   assert.equal((await handle('pipeline.session.create',{workspaceId:'missing',requestId:'request-1'})).ok,false);
   const request={workspaceId:'w',requestId:'request-1'};
   const first=await handle('pipeline.session.create',request);
-  assert.equal(first.value.bound,false);assert.equal(config.mainSessionId,'old');
+  assert.equal(first.value.bound,false);assert.equal(config.mainSessionId,'old');assert.equal(notifications,0);
   fail=false;
   const replies=await Promise.all([handle('pipeline.session.create',request),handle('pipeline.session.create',request)]);
   assert.equal(count,1);assert.equal(config.mainSessionId,createdId);assert.equal(config.unknown,42);
+  assert.equal(notifications,1,'a successful main-session bind refreshes Agent tool visibility');
   assert.ok(replies.every(r=>r.value.bound));
   assert.equal(config.lastWorkspaceId,'w');
   assert.equal((await handle('pipeline.status')).value.lastWorkspaceId,'w');
@@ -65,10 +66,11 @@ test('unexpected creation identity never renames or binds an ordinary session', 
 });
 
 test('workspace selection saves immediately without changing main session and rejects missing IDs atomically', async () => {
-  let config = { mainSessionId: 'main', unknown: 42 };
+  let config = { mainSessionId: 'main', unknown: 42 }, notifications = 0;
   const handle = createPipelineRpcHandler({ getConfig: () => config,
-    update: change => { config = change(config); }, workspaces: { get: id => id === 'w' ? {} : undefined } });
+    update: change => { config = change(config); }, onMainSessionChanged: () => notifications++, workspaces: { get: id => id === 'w' ? {} : undefined } });
   assert.equal((await handle('pipeline.config.save', { lastWorkspaceId: 'w' })).value.lastWorkspaceId, 'w');
+  assert.equal(notifications, 0,'workspace-only settings do not refresh Agent tool visibility');
   assert.deepEqual(config, { mainSessionId: 'main', unknown: 42, lastWorkspaceId: 'w' });
   for (const lastWorkspaceId of ['missing', null, 7]) {
     assert.equal((await handle('pipeline.config.save', { mainSessionId: 'other', lastWorkspaceId })).ok, false);
@@ -78,6 +80,9 @@ test('workspace selection saves immediately without changing main session and re
   assert.equal((await reopened('pipeline.status')).value.lastWorkspaceId, 'w');
   assert.equal((await handle('pipeline.config.save', { lastWorkspaceId: '' })).value.lastWorkspaceId, '');
   assert.equal(config.mainSessionId, 'main');
+  assert.equal(notifications, 0);
+  await handle('pipeline.config.save', { mainSessionId: 'new-main' });
+  assert.equal(notifications, 1,'main-session settings refresh Agent tool visibility immediately');
 });
 
 test('removed workspace clears remembered choice without changing main session', async () => {

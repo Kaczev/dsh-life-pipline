@@ -1,4 +1,4 @@
-import { isMainSession, registerMainTool, registerMainSection } from 'dsh-life-core/main-session';
+import { createAgentToolRegistrar, isMainSession, registerMainTool, registerMainSection, withAgentToolRegistry } from 'dsh-life-core/main-session';
 import { startDownloadCleanup } from './download-cleanup.mjs';
 import { registerChatSkill } from './skill.mjs';
 import { loadConfig, saveConfig, updateConfig } from './config.mjs';
@@ -36,7 +36,10 @@ function loggerFor(ctx) {
  */
 import { registerDependencies } from 'dsh-life-core/dependencies';
 
-export function apply(ctx, config) {
+export function apply(ctx, config = {}, internals = {}) {
+  if (typeof internals.AgentToolRegistry !== 'function') {
+    return withAgentToolRegistry(internals, AgentToolRegistry => apply(ctx, config, { ...internals, AgentToolRegistry }));
+  }
   registerDependencies(ctx);
   const log = loggerFor(ctx);
 
@@ -195,13 +198,12 @@ export function apply(ctx, config) {
 
   ctx.inject(['tools'], (toolsCtx) => {
     const tools = createChatTools({ getConfig, update, channels, store, getAttachments: () => attachments });
+    const registrar = createAgentToolRegistrar(toolsCtx, internals.AgentToolRegistry);
+    toolsCtx.effect(() => () => registrar.dispose());
     for (const tool of tools) {
       // A name clash with another plugin must not take the whole bundle down.
-      try {
-        registerMainTool(toolsCtx, tool);
-      } catch (error) {
-        log.warn(`[life-chat] could not register ${tool.name}: ${error?.message ?? error}`);
-      }
+      try { registerMainTool(registrar, tool); }
+      catch (error) { log.warn(`[life-chat] could not register ${tool.name}: ${error?.message ?? error}`); }
     }
   });
 

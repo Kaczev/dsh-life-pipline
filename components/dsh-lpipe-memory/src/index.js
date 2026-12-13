@@ -1,6 +1,6 @@
 import { registerDependencies } from 'dsh-life-core/dependencies';
 import { homeDir } from 'dsh-life-core/internal/paths';
-import { mainSessionId, isMainSession, registerMainSection } from 'dsh-life-core/main-session';
+import { createAgentToolRegistrar, mainSessionId, isMainSession, registerMainSection, withAgentToolRegistry } from 'dsh-life-core/main-session';
 import { SETTING_PROMPT, WISH_PROMPT } from './prompt.mjs';
 import { createMemoryService, registerMemoryRpc } from './service.mjs';
 import { createSettingsHandlers } from './settings-context.mjs';
@@ -12,14 +12,19 @@ import { createRecollectionTool, RECOLLECTION_PROMPT } from './recollection-tool
 export const name = 'dsh-lpipe-memory';
 export const inject = [];
 
-export function apply(ctx, options = {}) {
+export function apply(ctx, options = {}, internals = {}) {
+  if (typeof internals.AgentToolRegistry !== 'function') {
+    return withAgentToolRegistry(internals, AgentToolRegistry => apply(ctx, options, { ...internals, AgentToolRegistry }));
+  }
   registerDependencies(ctx);
   const isMain = options.isMain ?? isMainSession;
+  let toolRegistrar;
   let rootOf;
   ctx.inject(['subagents'], scopeCtx => {
     scopeCtx.effect(() => {
       rootOf = agent => scopeCtx.subagents.rootOf(agent);
-      return () => { rootOf = undefined; };
+      toolRegistrar?.refresh();
+      return () => { rootOf = undefined; toolRegistrar?.refresh(); };
     });
   });
   const allowedInState = (kind, state, agent) => {
@@ -36,7 +41,8 @@ export function apply(ctx, options = {}) {
     const logger = typeof ctx.logger === 'function' ? ctx.logger(name) : ctx.logger;
     logger?.warn?.(`Memory: ${String(error)}`);
   };
-  const service = createMemoryService({ opened: openMemoryStore(options.home ?? homeDir()), allowedInState, warn });
+  const service = createMemoryService({ opened: openMemoryStore(options.home ?? homeDir()), allowedInState, warn,
+    onScopeChanged: () => toolRegistrar?.refresh() });
   ctx.effect(() => () => service.close());
   ctx.inject(['sessionController'], host => {
     if (!host.sessionController) return;
@@ -52,11 +58,18 @@ export function apply(ctx, options = {}) {
   });
   ctx.on('agent/pre-step', settings.preStep, { prepend: true });
   ctx.inject(['tools'], toolsCtx => {
-    const register = (kind, tool) => toolsCtx.effect(() => toolsCtx.tools.register(tool, {
-      when: ({ agent }) => service.allowed(kind, agent),
-    }));
-    for (const kind of ['wishes', 'settings']) register(kind, createMemoryTool(kind, service));
-    for (const kind of ['scene', 'recollection']) register('recollections', createRecollectionTool(kind, service));
+    toolsCtx.effect(() => {
+      const registrar = createAgentToolRegistrar(toolsCtx, internals.AgentToolRegistry);
+      toolRegistrar = registrar;
+      const register = (kind, tool) => registrar.register(tool, agent => service.allowed(kind, agent), {
+        // Memory's executor returns its established not_available result and rechecks authorization.
+        executeDenied: (args, exec) => tool.execute(args, exec),
+      });
+      for (const kind of ['wishes', 'settings']) register(kind, createMemoryTool(kind, service));
+      for (const kind of ['scene', 'recollection']) register('recollections', createRecollectionTool(kind, service));
+      void service.readCurrent().then(() => registrar.refresh(), () => {});
+      return () => { if (toolRegistrar === registrar) toolRegistrar = undefined; registrar.dispose(); };
+    });
   });
   ctx.inject(['systemPrompt'], promptCtx => {
     for (const [kind, text] of [['wishes', WISH_PROMPT], ['settings', SETTING_PROMPT], ['recollections', RECOLLECTION_PROMPT]]) {

@@ -20,7 +20,7 @@ function isRecord(value) {
 }
 
 /** One pure dispatcher: the settings page and `node --test` share it. */
-export function createPipelineRpcHandler({ getConfig, update, sessions, workspaces, createSession, renameSession }) {
+export function createPipelineRpcHandler({ getConfig, update, sessions, workspaces, createSession, renameSession, onMainSessionChanged = () => {} }) {
   const attempts = new Map();
   const status = () => {
     let config = getConfig();
@@ -76,7 +76,11 @@ export function createPipelineRpcHandler({ getConfig, update, sessions, workspac
         catch { return { ok: true, value: { sessionId, bound: false, error: '空会话已创建，但设置标题失败。请重试，不会重复创建。' } }; }
       }
       if (entry.bound) return { ok: true, value: { sessionId, bound: true, error: '' } };
-      try { update(current => ({ ...current, mainSessionId: sessionId, lastWorkspaceId: entry.workspaceId })); entry.bound = true; }
+      try {
+        update(current => ({ ...current, mainSessionId: sessionId, lastWorkspaceId: entry.workspaceId }));
+        entry.bound = true;
+        onMainSessionChanged();
+      }
       catch { return { ok: true, value: { sessionId, bound: false, error: '空会话已创建，但保存主会话失败。请重试绑定。' } }; }
       return { ok: true, value: { sessionId, bound: true, error: '' } };
     }
@@ -96,6 +100,7 @@ export function createPipelineRpcHandler({ getConfig, update, sessions, workspac
       ...(hasMain ? { mainSessionId: String(input.mainSessionId ?? '').trim() } : {}),
       ...(hasWorkspace ? { lastWorkspaceId: input.lastWorkspaceId } : {}),
     }));
+    if (hasMain) onMainSessionChanged();
     return { ok: true, value: status() };
   };
 }
