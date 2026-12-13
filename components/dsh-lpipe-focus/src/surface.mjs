@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { FOCUS_SOURCE_KIND, buildFocusLayerMessage, buildNudgeMessage, buildObjectiveMessage, buildPressureMessage, buildTodoMessage } from './render.mjs';
+import { FOCUS_SOURCE_KIND, buildFocusLayerMessage, buildNudgeMessage, buildPressureMessage, buildTodoMessage } from './render.mjs';
 import { FOCUS_TOOL_NAME, collectFocusHistory, readSessionEvents } from './tools.mjs';
 
 function sourceOf(ev) { return ev?.type === 'user/message' ? ev.data?.source : undefined; }
@@ -125,30 +125,28 @@ export function foldPendingEquivalences(session, { now = Date.now(), turn = 0, s
     const checkpoint = history.checkpoints.get(nodes[i]);
     if (checkpoint) matches.push({ i, ...checkpoint });
   }
-  if (!matches.length) return null;
+  if (!matches.length) {
+    // An old session can already have a materialized hint. Retire it in place,
+    // without rewriting the archive or touching any later user messages.
+    if (lastLayerIdx >= 0) {
+      const todo = layerOf(evs[start]) === 'todos';
+      const hint = start + Number(todo);
+      const hasHint = layerOf(evs[hint]) === 'objective' && sourceOf(evs[hint]).origin === 'model';
+      if (hasHint || todo) {
+        const prior = todo ? buildTodoMessage(collectFocusHistory(events, nodes[start] + 1).currentTodos, now)
+          : buildFocusLayerMessage(history.sources.get(nodes[lastLayerIdx]), now);
+        if (prior) session.append([replacement(nodes, todo ? start : lastLayerIdx, hasHint ? hint : start, prior)]);
+      }
+    }
+    return null;
+  }
   const inputs = [];
   for (const match of matches) {
     const { i, layer, currentTodos } = match;
     const end = i + 1;
-    const messages = [buildFocusLayerMessage(layer, now)];
-    if (match === matches.at(-1)) {
-      if (currentTodos?.length) messages.push(buildTodoMessage(currentTodos, now));
-      if (layer.next?.length) messages.push(buildObjectiveMessage({ entries: layer.next, origin: 'model', now }));
-    }
-    const slots = end - start + 1;
-    // Append only at the true tail. Otherwise a hint could override newer instructions.
-    if (messages.length > slots && end !== nodes.length - 1) return null;
-    const replacements = Math.min(slots, messages.length);
-    let cursor = start;
-    for (const [index, message] of messages.entries()) {
-      if (index < replacements) {
-        const through = end - (replacements - 1 - index);
-        inputs.push(replacement(nodes, cursor, through, message));
-        cursor = through + 1;
-      } else {
-        inputs.push(['user/message', message, { surfaceOp: 'append' }]);
-      }
-    }
+    const outstanding = match === matches.at(-1) && currentTodos.length > 0;
+    inputs.push(replacement(nodes, start, outstanding ? i : end, buildFocusLayerMessage(layer, now)));
+    if (outstanding) inputs.push(replacement(nodes, end, end, buildTodoMessage(currentTodos, now)));
     start = end + 1;
   }
   session.append(inputs);
@@ -205,21 +203,19 @@ export function evaluateUnconvertedNudge(session, decisionMessages, config, { on
   const { surfaceEvents: evs, unmetered, lastLayerIdx } = inspectLayers(session);
   const tail = lastLayerIdx + 1;
   const chars = totalChars(evs, incoming);
-  let unconvertedChars = 0, atLastNudge = null;
+  let unconvertedChars = 0, nudged = false;
   for (let i = tail; i < evs.length; i++) {
-    if (layerOf(evs[i]) === 'nudge' && sourceOf(evs[i]).stage !== 'request') atLastNudge = unconvertedChars;
+    if (layerOf(evs[i]) === 'pressure') return null;
+    if (layerOf(evs[i]) === 'nudge') nudged = true;
     if (!unmetered.has(i) && ['assistant/message', 'tool/result'].includes(evs[i]?.type)) unconvertedChars += charsOfSurfaceEvent(evs[i]);
   }
-  const humanRequest = incoming.some(msg => msg?.role === 'user' && (msg.source == null || msg.source.kind === 'user' || msg.source.kind === 'dsh-lpipe-chat'));
-  if (!(humanRequest && unconvertedChars >= config.nudgeChars) && chars >= config.compactChars && lastLayerIdx >= 0 && !evs.slice(tail).some(ev => layerOf(ev) === 'pressure')) {
+  if (chars >= config.compactChars && (unconvertedChars || lastLayerIdx < 0 || incoming.some(msg => msg.role === 'user' && msg.source?.kind === 'user'))) {
     onDiagnostic({ event: 'pressure', sessionId: session.id, chars });
     return buildPressureMessage();
   }
-  if (unconvertedChars < config.nudgeChars) return null;
-  const stage = humanRequest ? 'request' : atLastNudge === null ? 'first' : 'repeat';
-  if (stage === 'repeat' && unconvertedChars - atLastNudge < Math.max(8000, Math.floor(config.nudgeChars / 2))) return null;
-  onDiagnostic({ event: 'nudged', sessionId: session.id, stage, unconvertedChars, nudgeChars: config.nudgeChars });
-  return buildNudgeMessage(stage);
+  if (nudged || unconvertedChars < config.nudgeChars) return null;
+  onDiagnostic({ event: 'nudged', sessionId: session.id, unconvertedChars, nudgeChars: config.nudgeChars });
+  return buildNudgeMessage();
 }
 export function createPreStepHandler({ loadConfig, allowed, now = () => Date.now(), onDiagnostic = () => {} }) {
   return async (payload, next) => {

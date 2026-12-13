@@ -4,7 +4,6 @@ import { FOCUS_SOURCE_KIND } from './render.mjs';
 export const FOCUS_TOOL_NAME = 'focus_equate';
 
 export const MAX_KEY_LENGTH = 120;
-export const MAX_OBJECTIVE_LENGTH = 8000;
 
 const TEXT_FORBIDDEN_CONTROLS = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/u;
 
@@ -82,21 +81,10 @@ function normalizeDetailEntry(entry, field, index) {
 function normalizeDetailList(value, field) {
   if (!Array.isArray(value)) throw new FocusToolArgsError(`${field} must be a detail list array`);
   const entries = Array.from(value, (entry, index) => normalizeDetailEntry(entry, field, index));
-  if (field === 'next') {
-    const length = entries.reduce((total, entry) => total + entry.content.length + (entry.known?.length ?? 0) + (entry.unknown?.length ?? 0), 0);
-    if (length > MAX_OBJECTIVE_LENGTH) throw new FocusToolArgsError(`next must be at most ${MAX_OBJECTIVE_LENGTH} characters`);
-  }
   return entries;
 }
 
-export function validateFocusEquateArgs(args, knownKeys, currentTodos = []) {
-  if (!args || typeof args !== 'object' || Array.isArray(args)) throw new FocusToolArgsError('arguments must be an object');
-  for (const field of Object.keys(args)) {
-    if (!LAYER_FIELDS.has(field)) throw new FocusToolArgsError(`unexpected property "${field}"`);
-  }
-  const { key, supersedes } = args;
-  checkKey(key, 'key');
-  if (knownKeys?.has(key)) throw new FocusToolArgsError(`key "${key}" already exists; use a new key`);
+function references(supersedes, knownKeys, key) {
   if (!Array.isArray(supersedes)) throw new FocusToolArgsError('supersedes must be an array of earlier layer keys');
   const refs = new Set();
   for (const ref of supersedes) {
@@ -106,8 +94,43 @@ export function validateFocusEquateArgs(args, knownKeys, currentTodos = []) {
     if (knownKeys && !knownKeys.has(ref)) throw new FocusToolArgsError(`unknown earlier layer key "${ref}"`);
     refs.add(ref);
   }
-  if (!Array.isArray(currentTodos)) throw new FocusToolArgsError('current todos must be a detail list array');
-  const layer = { key, supersedes: [...refs] };
+  return [...refs];
+}
+
+function nonblank(value, field) {
+  const text = checkText(value, field);
+  if (!text) throw new FocusToolArgsError(`${field} must be nonblank`);
+  return text;
+}
+
+export function validateFocusEquateArgs(args, knownKeys = new Set()) {
+  if (!args || typeof args !== 'object' || Array.isArray(args)) throw new FocusToolArgsError('arguments must be an object');
+  for (const field of Object.keys(args)) {
+    if (!['context', 'outstanding', 'supersedes'].includes(field)) throw new FocusToolArgsError(`unexpected property "${field}"`);
+  }
+  // Successful layers, including retired ones, reserve their IDs across restarts.
+  let index = knownKeys.size + 1;
+  while (knownKeys.has(`f${index}`)) index++;
+  const key = `f${index}`;
+  const layer = { key, context: nonblank(args.context, 'context'), supersedes: references(args.supersedes === undefined ? [] : args.supersedes, knownKeys, key) };
+  if (Object.hasOwn(args, 'outstanding')) {
+    if (!Array.isArray(args.outstanding)) throw new FocusToolArgsError('outstanding must be an array');
+    layer.todos = Array.from(args.outstanding, (text, i) => ({ content: nonblank(text, `outstanding[${i}]`) }));
+  }
+  return layer;
+}
+
+// Decode the old contract only on replay. Its action hints never reach the surface.
+function decodeLayer(args, knownKeys, currentTodos = []) {
+  if (args && Object.hasOwn(args, 'context')) return validateFocusEquateArgs(args, knownKeys);
+  if (!args || typeof args !== 'object' || Array.isArray(args)) throw new FocusToolArgsError('invalid legacy layer');
+  for (const field of Object.keys(args)) {
+    if (!LAYER_FIELDS.has(field)) throw new FocusToolArgsError(`unexpected legacy field "${field}"`);
+  }
+  const { key } = args;
+  checkKey(key, 'key');
+  if (knownKeys?.has(key)) throw new FocusToolArgsError(`duplicate key "${key}"`);
+  const layer = { key, supersedes: references(args.supersedes, knownKeys, key) };
   for (const field of DETAIL_FIELDS) {
     if (!Object.hasOwn(args, field)) continue;
     const entries = normalizeDetailList(args[field], field);
@@ -128,7 +151,13 @@ export function readFocusLayerSource(source, knownKeys) {
   const { kind, layer, createdAt, ...args } = source;
   if (Object.hasOwn(args, 'todos') || Object.hasOwn(args, 'next')) return null;
   try {
-    return validateFocusEquateArgs(args, knownKeys);
+    if (Object.hasOwn(args, 'context')) {
+      const { key, context, supersedes, ...extra } = args;
+      checkKey(key, 'key');
+      if (Object.keys(extra).length || knownKeys?.has(key)) return null;
+      return { key, context: nonblank(context, 'context'), supersedes: references(supersedes, knownKeys, key) };
+    }
+    return decodeLayer(args, knownKeys);
   } catch (error) {
     if (error instanceof FocusToolArgsError) return null;
     throw error;
@@ -181,9 +210,9 @@ export function collectFocusHistory(events, beforeSeq = Infinity) {
         try {
           const decode = raw => typeof raw === 'string' ? JSON.parse(raw) : raw;
           const args = decode(match.raw ?? match.trace);
-          const layer = validateFocusEquateArgs(args, layersByKey, currentTodos);
+          const layer = decodeLayer(args, layersByKey, currentTodos);
           if (match.traced && match.raw != null && match.trace !== match.raw
-            && !isDeepStrictEqual(layer, validateFocusEquateArgs(decode(match.trace), layersByKey, currentTodos))) break;
+            && !isDeepStrictEqual(layer, decodeLayer(decode(match.trace), layersByKey, currentTodos))) break;
           currentTodos = Object.hasOwn(layer, 'todos') ? layer.todos : currentTodos;
           checkpoints.set(match.seq, { layer, args, currentTodos });
           layersByKey.set(layer.key, layer);
@@ -196,7 +225,7 @@ export function collectFocusHistory(events, beforeSeq = Infinity) {
         pending = null;
         const source = data?.source;
         // A seed may contain only materialized messages. Structured entries are authoritative.
-        if (!checkpoints.size && source?.kind === FOCUS_SOURCE_KIND && source.layer === 'todos') {
+        if (!checkpoints.size && source?.kind === FOCUS_SOURCE_KIND && ['todos', 'outstanding'].includes(source.layer)) {
           currentTodos = normalizeSeedTodos(source) ?? currentTodos;
         }
         const layer = readFocusLayerSource(source);
@@ -218,44 +247,24 @@ export function collectFocusHistory(events, beforeSeq = Infinity) {
   return { keys: new Set(layersByKey.keys()), checkpoints, sources, currentTodos };
 }
 
-function detailListSchema(description) {
-  return {
-    type: 'array', description,
-    items: {
-      type: 'object', additionalProperties: false, required: ['content'],
-      properties: {
-        content: { type: 'string', pattern: '\\S', description: 'One self-contained point that can be understood without the messages it replaces.' },
-        known: { type: 'string', pattern: '\\S', description: 'An established detail whose omission would change how the point is understood, used, or verified.' },
-        unknown: { type: 'string', pattern: '\\S', description: 'A specific unresolved detail whose answer could change a later judgment or action.' },
-      },
-    },
-  };
-}
-
 export function createFocusEquateTool({ onDiagnostic = () => {} } = {}) {
   return {
     name: FOCUS_TOOL_NAME,
     description: [
-      'Call `focus_equate` alone after all outstanding tool calls have returned. The new layer replaces the span after the most recent equivalence layer through this call’s successful result. On the first fold, the span starts after the fixed opening instructions. Later messages stay in order.',
-      'Record each point once, in the field where it serves its purpose. Include at least one entry in `definitions`, `experience`, `conclusions`, or `guidance`. Earlier layers remain unless superseded. Before replacing one, carry forward everything in it that still matters, even if it is not needed for the next step.',
-      'Omit `todos` when the outstanding work is unchanged. To update it, supply the complete remaining list; `[]` clears it. Each call replaces `next`. If todos remain, include at least one next action. Otherwise, omit `next` or pass `[]` to clear it.',
+      'Replace the conversation since the last fold with a self-contained account. Call alone after outstanding tool calls return.',
+      'Preserve distinctions between requests, proposals, decisions, attempts, and verified results.',
+      'Earlier layers remain unless superseded.',
     ].join('\n\n'),
     parameters: {
-      type: 'object', additionalProperties: false, required: ['key', 'supersedes'],
-      anyOf: CONTENT_FIELDS.map(field => ({ required: [field], properties: { [field]: { minItems: 1 } } })),
+      type: 'object', additionalProperties: false, required: ['context'],
       properties: {
-        key: { type: 'string', pattern: KEY_PATTERN, maxLength: MAX_KEY_LENGTH,
-          description: 'A new, unique lowercase kebab-case key for this layer.' },
+        context: { type: 'string', pattern: '\\S',
+          description: 'The facts, reasoning, constraints, and outcomes needed to continue without the replaced conversation.' },
+        outstanding: { type: 'array', items: { type: 'string', pattern: '\\S' },
+          description: 'Unfulfilled user requests and commitments. Omit to retain the current list; pass [] to clear it.' },
         supersedes: { type: 'array',
           items: { type: 'string', pattern: KEY_PATTERN, maxLength: MAX_KEY_LENGTH },
-          description: 'Keys of earlier equivalence layers this layer fully replaces; `[]` if none.' },
-        definitions: detailListSchema('Conversation-specific meanings of terms and procedures, including where each meaning applies.'),
-        experience: detailListSchema('Reusable methods, when they apply, and their limits. Name the source skill when retaining its guidance.'),
-        conclusions: detailListSchema('Decisions, findings, and judgments. For a decision, identify who agreed to what. For a finding or judgment, state its basis and what that basis supports.'),
-        guidance: detailListSchema('Preferences, agreements, and requirements that guide later choices, with their source, scope, and degree of obligation.'),
-        work_done: detailListSchema('Actions taken or attempted, their scope, and their observed outcomes. Distinguish a verified result from an attempt whose outcome is unknown.'),
-        todos: detailListSchema('All deliverables, commitments, and answers still owed to the user, including deferred work.'),
-        next: detailListSchema('Immediate actions in execution order, with any prerequisites. The user’s latest instruction takes precedence.'),
+          description: 'IDs of earlier layers fully replaced by this account.' },
       },
     },
     output: {
@@ -282,8 +291,8 @@ export function createFocusEquateTool({ onDiagnostic = () => {} } = {}) {
           `${FOCUS_TOOL_NAME} must be called alone; wait for all sibling tool results to finish first`,
         );
       }
-      const { keys, currentTodos } = collectFocusHistory(events);
-      const { key } = validateFocusEquateArgs(args, keys, currentTodos);
+      const { keys } = collectFocusHistory(events);
+      const { key } = validateFocusEquateArgs(args, keys);
       return { key, summary: `Recorded equivalence layer [${key}].` };
     },
   };
