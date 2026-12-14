@@ -21,6 +21,7 @@ test('chat defaults merge at eight seconds and collect at fourteen seconds', () 
 
 function fakeCtx(registrations) {
   const services = {
+    agents: { list: () => registrations.agents ?? [] },
     sessionController: { prompt: async (request) => registrations.prompts.push(request) },
     effect: (setup) => registrations.effects.push(setup),
     skills: { register: () => () => {} },
@@ -38,12 +39,27 @@ function fakeCtx(registrations) {
   };
 }
 
-test('component loads, registers four tools and the prompt guidance', () => {
+test('chat tools reach only the existing main agent on load and follow reassignment', async () => {
   saveConfig({ mainSessionId: '', weixin: { botToken: '' }, qq: { appId: '' } });
   const registrations = { tools: [], registries: [], prompts: [], promptsContext: [], promptsSection: [], effects: [] };
+  const main = { id: 'main-test' }, other = { id: 'other' };
+  registrations.agents = [main, other];
   apply(fakeCtx(registrations), {}, { AgentToolRegistry: FakeAgentToolRegistry });
   assert.equal(name, 'dsh-lpipe-chat');
-  assert.deepEqual(registrations.registries.flatMap(registry => registry.getAll()).map(tool => tool.name).sort(), ['chat_download', 'chat_history', 'chat_login', 'chat_send', 'chat_status']);
+  const { refreshAgentToolScopes } = await import('dsh-life-core/main-session');
+  const visible = agent => registrations.registries.flatMap(registry => registry.getAll(agent)).map(tool => tool.name).sort();
+  const expected = ['chat_download', 'chat_history', 'chat_login', 'chat_send', 'chat_status'];
+  assert.deepEqual(visible(main), expected);
+  assert.deepEqual(visible(other), []);
+  try {
+    saveMainConfig({ mainSessionId: other.id });
+    refreshAgentToolScopes();
+    assert.deepEqual(visible(main), []);
+    assert.deepEqual(visible(other), expected);
+  } finally {
+    saveMainConfig({ mainSessionId: main.id });
+    refreshAgentToolScopes();
+  }
   assert.equal(registrations.promptsSection[0].name, 'dsh-lpipe-chat');
   const guidance = registrations.promptsSection[0];
   assert.equal(guidance.interpolate, false);
@@ -83,7 +99,7 @@ test('main-session skill acquires its own service grant and is disposed on repoi
   } };
   const base = fakeCtx(registrations);
   const inject = base.inject;
-  base.inject = (names, callback) => names.includes('agents')
+  base.inject = (names, callback) => names.includes('skills')
     ? callback({ agents: { list: () => [main, { id: 'other' }] },
       on(event, handler) { handlers.set(event, handler); },
       effect() {},

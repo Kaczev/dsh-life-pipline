@@ -215,6 +215,7 @@ function createPluginHarness() {
     },
     inject(keys, fn) {
       if (keys.includes('pluginManager')) return;
+      if (keys.includes('tools')) assert.ok(keys.includes('agents'));
       fn(this);
     },
     effect(fn) {

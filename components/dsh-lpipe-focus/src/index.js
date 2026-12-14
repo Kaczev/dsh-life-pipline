@@ -73,7 +73,7 @@ export function apply(ctx, options = {}, internals = {}) {
     ctx.on('agent/pre-step', preStep, { prepend: true });
   }
 
-  ctx.inject(['tools'], (toolsCtx) => {
+  ctx.inject(['tools', 'agents'], (toolsCtx) => {
     const tool = createFocusEquateTool({ onDiagnostic: writeDiagnostic });
     toolsCtx.effect(() => {
       const registrar = createAgentToolRegistrar(toolsCtx, internals.AgentToolRegistry);

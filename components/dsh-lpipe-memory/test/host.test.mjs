@@ -31,6 +31,7 @@ async function host(t, { delaySubagents = false } = {}) {
       return roots.get(agent);
     } },
     inject(services, callback) {
+      if (services.includes('tools')) assert.ok(services.includes('agents'));
       if (delaySubagents && services.includes('subagents')) delayedSubagents = callback;
       else callback(ctx);
     },

@@ -196,7 +196,7 @@ export function apply(ctx, config = {}, internals = {}) {
     skillCtx.effect(() => () => { for (const fiber of mounted.values()) fiber.dispose(); mounted.clear(); });
   });
 
-  ctx.inject(['tools'], (toolsCtx) => {
+  ctx.inject(['tools', 'agents'], (toolsCtx) => {
     const tools = createChatTools({ getConfig, update, channels, store, getAttachments: () => attachments });
     const registrar = createAgentToolRegistrar(toolsCtx, internals.AgentToolRegistry);
     toolsCtx.effect(() => () => registrar.dispose());

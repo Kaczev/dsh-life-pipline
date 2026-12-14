@@ -57,7 +57,7 @@ export function apply(ctx, options = {}, internals = {}) {
     },
   });
   ctx.on('agent/pre-step', settings.preStep, { prepend: true });
-  ctx.inject(['tools'], toolsCtx => {
+  ctx.inject(['tools', 'agents'], toolsCtx => {
     toolsCtx.effect(() => {
       const registrar = createAgentToolRegistrar(toolsCtx, internals.AgentToolRegistry);
       toolRegistrar = registrar;

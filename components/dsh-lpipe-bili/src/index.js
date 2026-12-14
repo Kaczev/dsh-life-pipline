@@ -8,7 +8,7 @@ import { createTools } from './tools.mjs';
 import { createSiteMedia } from './site-media.mjs';
 import { registerRpc } from './rpc.mjs';
 export const name='dsh-lpipe-bili';
-export const inject=['tools','credentials','attachments','connection','configEditor'];
+export const inject=['tools','agents','credentials','attachments','connection','configEditor'];
 import { registerDependencies } from 'dsh-life-core/dependencies';
 
 export function apply(ctx,config={},internals={}) {

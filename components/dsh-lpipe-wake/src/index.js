@@ -105,7 +105,7 @@ export function apply(ctx, _config = {}, internals = {}) {
     }
   });
 
-  ctx.inject(['tools'], (toolsCtx) => {
+  ctx.inject(['tools', 'agents'], (toolsCtx) => {
     const tools = createWakeTools({
       runner: {
         snapshot: () => runner?.snapshot() ?? {},

@@ -17,6 +17,7 @@ test('wake guidance has a level-two heading and follows only the current main se
   });
   let section;
   apply({ on() {}, logger: { warn() {}, info() {} }, effect() {}, inject(keys, fn) {
+    if (keys.includes('tools')) assert.ok(keys.includes('agents'));
     if (keys.includes('systemPrompt')) fn({ systemPrompt: { section(value) { section = value; } } });
   } }, {}, { AgentToolRegistry: FakeAgentToolRegistry });
   const text = id => section.text({ scope: { id, parentSession: 'main' } });

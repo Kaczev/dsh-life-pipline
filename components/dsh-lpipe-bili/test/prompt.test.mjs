@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { apply } from '../src/index.js';
+import { apply, inject } from '../src/index.js';
 import { refreshAgentToolScopes } from 'dsh-life-core/main-session';
 import { FakeAgentToolRegistry } from '../../../test/support/agent-tool-registry.mjs';
 
@@ -15,7 +15,7 @@ test('Bili freedom section and tools only reach the current main session', async
   const setMain = id => { writeFileSync(join(root, 'life-pipline', 'config.json'), JSON.stringify({ mainSessionId: id })); refreshAgentToolScopes(); };
   let section;
   const effects = [], registries = [], agents = [{ id: 'main' }, { id: 'other' }, { id: 'child', parentSession: 'main' }];
-  const ctx = { credentials: {}, agents: { list: () => agents }, on() {}, effect(setup) { effects.push(setup); }, inject(keys, fn) {
+  const ctx = { credentials: {}, agents: inject.includes('agents') ? { list: () => agents } : undefined, on() {}, effect(setup) { effects.push(setup); }, inject(keys, fn) {
     if (keys.includes('pluginManager')) return;
     assert.deepEqual(keys, ['systemPrompt']);
     fn({ effect(setup) { setup(); }, systemPrompt: { section(value) { section = value; return () => {}; } } });
