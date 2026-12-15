@@ -3,12 +3,14 @@
 聚焦管线只依赖生命核心。长上下文中，等效层保留历史依据和未兑现的请求，不安排下一步。默认作用于 LP 主会话及其子智能体；范围和整理阈值可在「Lpipe 设置」中调整。
 
 - [src/index.js](src/index.js)：宿主装配、会话门禁、AgentToolRegistry 工具范围与系统提示词注册、`agent/pre-step` 挂载及诊断写入。
-- [src/config.mjs](src/config.mjs)：两个作用域开关与三项数值的默认值、校验、损坏文件保护与原子保存。
+- [src/config.mjs](src/config.mjs)：两个作用域开关、闲置时间与两组压力阈值，旧配置兼容和原子保存。
 - [src/rpc.mjs](src/rpc.mjs)：`focus.config` 与 `focus.config.save` 接口；有效保存后即时刷新 Agent 工具范围。
-- [src/tools.mjs](src/tools.mjs)：`focus_equate` 的三个参数、自动编号、覆盖校验和新旧回执重放。
+- [src/tools.mjs](src/tools.mjs)：`focus_equate` 四字段契约、覆盖校验和新旧回执重放。
+- [src/images.mjs](src/images.mjs)：从会话事件确定图片编号，验证宿主附件并生成当前参考集。
+- [src/pressure.mjs](src/pressure.mjs)：按模型预算和在场图片合并提醒，含 [压力回归](test/pressure.test.mjs)。
 - [src/render.mjs](src/render.mjs)：历史正文、未兑现请求和两种阈值提醒。
 - [README.md](README.md) 是中英使用指南，介绍长对话中的聚焦行为、生效范围和面板设置。
-- [src/surface.mjs](src/surface.mjs)：用等效层替代连续工作区间；累计跨轮工作量，在闲置或过线时仅回收显式覆盖的旧层。
+- [src/surface.mjs](src/surface.mjs)：核算替换成本、保留系统更新、替换工作区间与参考图；闲置或过线时仅回收显式覆盖的旧层。
 - [src/prompt.mjs](src/prompt.mjs)：英文系统提示词，定义等效层并说明折叠时机；替换区间见工具说明。
 - [client/panel.js](client/panel.js)：作用域、数值编辑、保存、撤回与读取失败重试；由 [构建脚本](scripts/build-client.mjs) 生成 [lib/client.js](lib/client.js)。
 - [assets/icon.png](assets/icon.png)：插件图标。

@@ -18,7 +18,7 @@ function makeTempDir() {
   return mkdtempSync(join(tmpdir(), 'lpipe-focus-config-'));
 }
 
-test('focusRoot follows DSH_HOME and missing file returns doubled character defaults without creating directories', () => {
+test('focusRoot follows DSH_HOME and missing file returns pressure defaults without creating directories', () => {
   const dir = makeTempDir();
   const prev = process.env.DSH_HOME;
   try {
@@ -30,8 +30,10 @@ test('focusRoot follows DSH_HOME and missing file returns doubled character defa
       allSessions: false,
       includeSubagents: true,
       idleMinutes: 60,
-      compactChars: 512000,
-      nudgeChars: 256000,
+      nudgePercent: 70,
+      pressurePercent: 85,
+      nudgeImages: 32,
+      pressureImages: 40,
     });
     assert.equal(existsSync(root), false, 'missing config must not create empty directory');
   } finally {
@@ -43,10 +45,10 @@ test('focusRoot follows DSH_HOME and missing file returns doubled character defa
 
 test('normalize validates integer bounds and cross-field constraints', () => {
   assert.deepEqual(normalize({}), DEFAULT_CONFIG);
-  assert.deepEqual(
-    normalize({ allSessions: true, idleMinutes: 5, compactChars: 32000, nudgeChars: 32000 }),
-    { allSessions: true, includeSubagents: true, idleMinutes: 5, compactChars: 32000, nudgeChars: 32000 },
-  );
+  for (const bound of ['min', 'max']) {
+    const values = Object.fromEntries(Object.entries(FIELD_BOUNDS).map(([key, spec]) => [key, spec[bound]]));
+    assert.deepEqual(normalize(values), { ...DEFAULT_CONFIG, ...values });
+  }
 
   // Out of bounds or non-integer
   for (const bad of [
@@ -58,19 +60,44 @@ test('normalize validates integer bounds and cross-field constraints', () => {
     { idleMinutes: 4 },
     { idleMinutes: 1441 },
     { idleMinutes: 60.5 },
-    { compactChars: 31999 },
-    { compactChars: 4000001 },
-    { nudgeChars: 15999 },
-    { nudgeChars: 2000001 },
+    { nudgePercent: 0 },
+    { pressurePercent: 100 },
+    { nudgeImages: 0 },
+    { pressureImages: 1001 },
+    { nudgePercent: 70.5 },
+    { pressureImages: '40' },
     { includeSubagents: 'false' },
     { includeSubagents: null },
-    { compactChars: 100000, nudgeChars: 100001 },
+    { nudgePercent: 85 },
+    { pressurePercent: 60 },
+    { nudgeImages: 40 },
+    { pressureImages: 31 },
   ]) {
     assert.throws(() => normalize(bad), FocusConfigError);
   }
+});
 
-  assert.equal(FIELD_BOUNDS.compactChars.default, 512000);
-  assert.equal(FIELD_BOUNDS.nudgeChars.default, 256000);
+test('old character limits are ignored without disk writes and retired on the first valid save', () => {
+  const root = makeTempDir();
+  try {
+    const file = configFile(root);
+    const scope = { allSessions: true, includeSubagents: false, idleMinutes: 90 };
+    const customExtension = { keep: true };
+    const old = JSON.stringify({ ...scope, compactChars: 600000, nudgeChars: 400000, maxConclusionChars: 64000, customExtension });
+    writeFileSync(file, old);
+    assert.deepEqual(loadConfig(root), { ...DEFAULT_CONFIG, ...scope });
+    assert.deepEqual(normalize({ nudgeChars: 'broken', compactChars: null, nudgeImages: 25 }), { ...DEFAULT_CONFIG, nudgeImages: 25 });
+    for (const key of ['compactChars', 'nudgeChars', 'maxConclusionChars']) {
+      assert.throws(() => saveConfig({ [key]: 32000, idleMinutes: 45 }, root), FocusConfigError);
+    }
+    assert.throws(() => saveConfig({ nudgePercent: 85 }, root), FocusConfigError);
+    assert.equal(readFileSync(file, 'utf8'), old);
+    const next = saveConfig({ includeSubagents: true }, root);
+    assert.deepEqual(next, { ...DEFAULT_CONFIG, ...scope, includeSubagents: true });
+    assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), { ...next, customExtension });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test('corrupt or out-of-range disk config throws structured error and is never overwritten', () => {
@@ -88,11 +115,15 @@ test('corrupt or out-of-range disk config throws structured error and is never o
     );
     assert.equal(readFileSync(file, 'utf8'), '{ broken json ', 'corrupt file must remain untouched');
 
-    writeFileSync(file, JSON.stringify({ compactChars: 100000, nudgeChars: 200000 }));
+    const invalid = JSON.stringify({ pressurePercent: 70, nudgePercent: 80, compactChars: 100000 });
+    writeFileSync(file, invalid);
     assert.throws(
       () => loadConfig(root),
       (err) => err instanceof FocusConfigError && err.code === 'focus/corrupt-config',
     );
+
+    assert.throws(() => saveConfig({ nudgePercent: 50 }, root), { code: 'focus/corrupt-config' });
+    assert.equal(readFileSync(file, 'utf8'), invalid);
 
     const dirTarget = join(root, 'dir-as-config');
     mkdirSync(dirTarget, { recursive: true });
@@ -109,32 +140,29 @@ test('saveConfig supports partial updates, validates cross-field relations again
     const file = configFile(root);
     writeFileSync(file, JSON.stringify({ idleMinutes: 90, customExtension: { keep: true } }, null, 2));
 
-    const saved = saveConfig({ compactChars: 600000, nudgeChars: 200000 }, root);
+    const limits = { nudgePercent: 65, pressurePercent: 80, nudgeImages: 20, pressureImages: 30 };
+    const saved = saveConfig(limits, root);
     assert.deepEqual(saved, {
       allSessions: false,
       includeSubagents: true,
       idleMinutes: 90,
-      compactChars: 600000,
-      nudgeChars: 200000,
+      ...limits,
     });
 
     const toggled = saveConfig({ allSessions: true }, root);
     assert.equal(toggled.allSessions, true);
-    assert.equal(toggled.compactChars, 600000);
+    assert.equal(toggled.pressurePercent, 80);
     assert.equal(toggled.includeSubagents, true);
     assert.deepEqual(saveConfig({ includeSubagents: false }, root), { ...toggled, includeSubagents: false });
     assert.deepEqual(saveConfig({ idleMinutes: 40 }, root), { ...toggled, includeSubagents: false, idleMinutes: 40 });
 
     const rawOnDisk = JSON.parse(readFileSync(file, 'utf8'));
     assert.deepEqual(rawOnDisk.customExtension, { keep: true });
-    assert.equal(rawOnDisk.compactChars, 600000);
-
-    // Lowering compactChars below existing saved nudgeChars (200000) must fail without modifying disk
-    assert.throws(
-      () => saveConfig({ compactChars: 150000 }, root),
-      (err) => err instanceof FocusConfigError && err.code === 'focus/bad-request',
-    );
-    assert.equal(loadConfig(root).compactChars, 600000);
+    assert.equal(rawOnDisk.pressureImages, 30);
+    for (const patch of [{ pressurePercent: 65 }, { nudgePercent: 81 }, { pressureImages: 19 }, { nudgeImages: 30 }]) {
+      assert.throws(() => saveConfig(patch, root), { code: 'focus/bad-request' });
+    }
+    assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), rawOnDisk);
 
     // Reject unknown or empty patch fields
     for (const badPatch of [null, [], {}, { unknownKey: 1 }, { idleMinutes: '60' }, { allSessions: 'false' }, { includeSubagents: 1 }]) {

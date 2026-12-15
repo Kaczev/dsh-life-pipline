@@ -5,8 +5,8 @@ import { appendDiagnostic, DIAGNOSTIC_MAX_BYTES } from 'dsh-life-core/diagnostic
 import { focusRoot, loadConfig, saveConfig } from './config.mjs';
 import { createFocusRpcHandler, registerFocusRpc } from './rpc.mjs';
 import { FOCUS_PROMPT_ORDER, FOCUS_PROMPT_SECTION_NAME, FOCUS_SYSTEM_PROMPT } from './prompt.mjs';
-import { createFocusEquateTool } from './tools.mjs';
-import { createPreStepHandler } from './surface.mjs';
+import { createFocusEquateTool, FOCUS_TOOL_NAME } from './tools.mjs';
+import { createPreStepHandler, preflightFold } from './surface.mjs';
 
 export const name = 'dsh-lpipe-focus';
 
@@ -62,9 +62,25 @@ export function apply(ctx, options = {}, internals = {}) {
 
   writeDiagnostic({ event: 'loaded', root });
 
+  const services = () => ({
+    tokenMeter: ctx.get?.('tokenMeter'),
+    attachments: ctx.get?.('attachments'),
+    llm: ctx.get?.('llm'),
+  });
   const preStep = createPreStepHandler({
+    services,
     loadConfig: () => loadConfig(root),
-    allowed,
+    allowed(agent) {
+      // DSH records a child's live owner only after agent/created has returned.
+      // Reconcile this component's single tool before the step builds its request.
+      const registry = toolRegistrar?.registry;
+      if (!registry) return false;
+      const enabled = allowed(agent);
+      if (Boolean(registry.get(FOCUS_TOOL_NAME, agent)) !== enabled) {
+        registry.set(agent, enabled ? [FOCUS_TOOL_NAME] : []);
+      }
+      return enabled;
+    },
     now,
     onDiagnostic: writeDiagnostic,
   });
@@ -74,7 +90,7 @@ export function apply(ctx, options = {}, internals = {}) {
   }
 
   ctx.inject(['tools', 'agents'], (toolsCtx) => {
-    const tool = createFocusEquateTool({ onDiagnostic: writeDiagnostic });
+    const tool = createFocusEquateTool({ onDiagnostic: writeDiagnostic, services, preflight: preflightFold });
     toolsCtx.effect(() => {
       const registrar = createAgentToolRegistrar(toolsCtx, internals.AgentToolRegistry);
       toolRegistrar = registrar;

@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import { FOCUS_SOURCE_KIND, buildFocusLayerMessage, buildNudgeMessage, buildPressureMessage, buildTodoMessage } from './render.mjs';
+import { FOCUS_SOURCE_KIND, buildFocusLayerMessage, buildPressureMessage, buildTodoMessage, createFocusUserMessage } from './render.mjs';
+import { imageLegend, referenceMessage } from './images.mjs';
+import { estimateBudget, evaluatePressure, measurePressure } from './pressure.mjs';
 import { FOCUS_TOOL_NAME, collectFocusHistory, readSessionEvents } from './tools.mjs';
 
 function sourceOf(ev) { return ev?.type === 'user/message' ? ev.data?.source : undefined; }
@@ -104,6 +106,52 @@ function fixed(ev, independentTools) {
     msg.content.every(b => toolChange(b) && typeof b.toolName === 'string' && b.toolName.length > 0
       && Object.keys(b).every(key => key === 'type' || key === 'toolName')) && independentTools());
 }
+// DSH may insert section updates when plugins reload. Keep each update at its
+// original authority and position; never replace an unrecognized system node.
+function sectionUpdate(ev) {
+  const source = ev?.data?.message?.source;
+  return ev?.type === 'system/message' && source?.kind === 'system-prompt'
+    && Array.isArray(source.sections) && source.sections.length > 0;
+}
+function coveredBy(key) {
+  return createFocusUserMessage({ text: `<folded into="${key}"/>`, source: { kind: FOCUS_SOURCE_KIND, layer: 'covered', key } });
+}
+// Validate against the span BEFORE the call. Including the proposed account in
+// both sides would make even a larger replacement look like a saving.
+export function preflightFold(session, layer, history, { tokenMeter, llm }) {
+  const events = readSessionEvents(session);
+  if (hasActiveCompaction(events)) throw new Error('Wait for compaction to finish.');
+  const { surfaceEvents: evs, cuts, lastLayerIdx } = inspectLayers(session, events);
+  const end = evs.findLastIndex(ev => toolCalls(ev).some(c => c.name === FOCUS_TOOL_NAME));
+  if (end < 0 || end <= lastLayerIdx) return;
+  let independent;
+  const protectedNode = ev => fixed(ev, () => (independent ??= hasIndependentToolDefinitions(session)));
+  let start = lastLayerIdx + 1;
+  if (lastLayerIdx < 0) while (start < end && protectedNode(evs[start])) start++;
+  const span = evs.slice(start, end).filter(ev => !sectionUpdate(ev));
+  if (!cuts[start] || !cuts[end] || span.some(protectedNode)) throw new Error('Cannot fold across protected instructions or incomplete tool results.');
+  const next = [buildFocusLayerMessage(layer), referenceMessage(layer.todos ?? history.currentTodos,
+    layer.images ?? history.currentImages, history.catalog, Date.now())].filter(Boolean);
+  const estimate = msg => tokenMeter?.estimateMessage?.(msg) ?? Math.ceil(charsOfMessage(msg) / 4)
+    + (msg.content?.filter?.(b => b.type === 'image').length ?? 0) * 1024;
+  const old = span.reduce((n, ev) => n + estimate(session.deriveEventMessage?.(ev) ?? (ev.type === 'user/message' ? ev.data : ev.data.message)), 0);
+  let cost = next.reduce((n, msg) => n + estimate(msg), 0);
+  for (let i = start; i < end; i++) {
+    if (!sectionUpdate(evs[i])) continue;
+    if (!cuts[i]) throw new Error('Cannot split a tool batch at a system update.');
+    if (i > start && !sectionUpdate(evs[i - 1])) cost += estimate(coveredBy(layer.key));
+  }
+  if (cost >= old) throw new Error('This fold would not shrink the conversation. Keep less or continue without folding.');
+  const budget = estimateBudget(session, llm);
+  if (Number.isFinite(budget)) {
+    const measured = tokenMeter?.measure?.(session);
+    const removing = new Set([...span.map(ev => ev.seq), evs[end].seq]);
+    const removed = measured?.nodes?.reduce((n, node) => n + (removing.has(node.seq) ? node.tokens : 0), 0);
+    const retained = removed === undefined ? 0 : Math.max(0, measured.totalTokens - removed);
+    if (retained + cost >= budget) throw new Error('The replacement exceeds the available context budget. Keep less.');
+  }
+}
+
 export function foldPendingEquivalences(session, { now = Date.now(), turn = 0, step = 0, onDiagnostic = () => {} } = {}) {
   const events = readSessionEvents(session);
   if (hasActiveCompaction(events)) return null;
@@ -117,7 +165,8 @@ export function foldPendingEquivalences(session, { now = Date.now(), turn = 0, s
   const matches = [];
   let history = inspected.history;
   for (let i = start; i + 1 < evs.length; i++) {
-    if (isFixed(evs[i])) break; // Never leave a hole or lower the authority of an instruction.
+    if (sectionUpdate(evs[i]) && cuts[i]) continue;
+    if (isFixed(evs[i])) break;
     const calls = toolCalls(evs[i]);
     if (calls.length !== 1 || calls[0].name !== FOCUS_TOOL_NAME || !cuts[i] || !cuts[i + 2]) continue;
     if (evs[i + 1]?.type !== 'tool/result' || resultId(evs[i + 1]) !== calls[0].id) continue;
@@ -144,9 +193,14 @@ export function foldPendingEquivalences(session, { now = Date.now(), turn = 0, s
   for (const match of matches) {
     const { i, layer, currentTodos } = match;
     const end = i + 1;
-    const outstanding = match === matches.at(-1) && currentTodos.length > 0;
-    inputs.push(replacement(nodes, start, outstanding ? i : end, buildFocusLayerMessage(layer, now)));
-    if (outstanding) inputs.push(replacement(nodes, end, end, buildTodoMessage(currentTodos, now)));
+    const tail = match === matches.at(-1) && referenceMessage(currentTodos, match.currentImages, history.catalog, now);
+    for (let j = start; j < i; j++) {
+      if (!sectionUpdate(evs[j])) continue;
+      if (start < j) inputs.push(replacement(nodes, start, j - 1, coveredBy(layer.key)));
+      start = j + 1;
+    }
+    inputs.push(replacement(nodes, start, tail ? i : end, buildFocusLayerMessage(layer, now)));
+    if (tail) inputs.push(replacement(nodes, end, end, tail));
     start = end + 1;
   }
   session.append(inputs);
@@ -159,15 +213,14 @@ export function foldPendingEquivalences(session, { now = Date.now(), turn = 0, s
   });
   return { beforeChars, afterChars };
 }
-function totalChars(evs, incoming) { return evs.reduce((n, ev) => n + charsOfSurfaceEvent(ev), 0) + incoming.reduce((n, msg) => n + charsOfMessage(msg), 0); }
-export function compactEquivalencesIfNeeded(session, config, { incomingMessages = [], now = Date.now(), onDiagnostic = () => {} } = {}) {
+export function compactEquivalencesIfNeeded(session, config, { incomingMessages = [], now = Date.now(), onDiagnostic = () => {}, tokenMeter, llm } = {}) {
   const events = readSessionEvents(session);
   if (hasActiveCompaction(events)) return null;
   const { nodes, surfaceEvents: evs, cuts, lastLayerIdx, history } = inspectLayers(session, events);
   if (lastLayerIdx < 0) return null;
   const last = lastModelInteractionTime(events);
   const idle = last !== null && now - last >= config.idleMinutes * 60_000;
-  if (!idle && totalChars(evs, incomingMessages) < config.compactChars) return null;
+  if (!idle && !measurePressure({ session, incoming: incomingMessages, evs, config, tokenMeter, llm }).level) return null;
   const { sources } = history;
   const inputs = [], removedKeys = [];
   for (let i = 0; i < evs.length;) {
@@ -196,28 +249,7 @@ export function compactEquivalencesIfNeeded(session, config, { incomingMessages 
   onDiagnostic({ event: 'compacted', sessionId: session.id, ...result });
   return result;
 }
-export function evaluateUnconvertedNudge(session, decisionMessages, config, { onDiagnostic = () => {} } = {}) {
-  const incoming = Array.isArray(decisionMessages) ? decisionMessages : [];
-  const notice = s => s?.kind === FOCUS_SOURCE_KIND && (s.layer === 'nudge' || s.layer === 'pressure');
-  if (incoming.some(msg => notice(msg.source))) return null;
-  const { surfaceEvents: evs, unmetered, lastLayerIdx } = inspectLayers(session);
-  const tail = lastLayerIdx + 1;
-  const chars = totalChars(evs, incoming);
-  let unconvertedChars = 0, nudged = false;
-  for (let i = tail; i < evs.length; i++) {
-    if (layerOf(evs[i]) === 'pressure') return null;
-    if (layerOf(evs[i]) === 'nudge') nudged = true;
-    if (!unmetered.has(i) && ['assistant/message', 'tool/result'].includes(evs[i]?.type)) unconvertedChars += charsOfSurfaceEvent(evs[i]);
-  }
-  if (chars >= config.compactChars && (unconvertedChars || lastLayerIdx < 0 || incoming.some(msg => msg.role === 'user' && msg.source?.kind === 'user'))) {
-    onDiagnostic({ event: 'pressure', sessionId: session.id, chars });
-    return buildPressureMessage();
-  }
-  if (nudged || unconvertedChars < config.nudgeChars) return null;
-  onDiagnostic({ event: 'nudged', sessionId: session.id, unconvertedChars, nudgeChars: config.nudgeChars });
-  return buildNudgeMessage();
-}
-export function createPreStepHandler({ loadConfig, allowed, now = () => Date.now(), onDiagnostic = () => {} }) {
+export function createPreStepHandler({ loadConfig, allowed, services = () => ({}), now = () => Date.now(), onDiagnostic = () => {} }) {
   return async (payload, next) => {
     const { agent, messages, turn, step, signal } = payload ?? {};
     if (!agent?.session || signal?.aborted || !allowed(agent)) return next();
@@ -228,13 +260,21 @@ export function createPreStepHandler({ loadConfig, allowed, now = () => Date.now
     try { config = loadConfig(); } catch (error) { report('config-error', error); return next(); }
     const time = now();
     try { foldPendingEquivalences(session, { now: time, turn, step, onDiagnostic }); } catch (error) { report('fold-error', error); }
-    try { compactEquivalencesIfNeeded(session, config, { incomingMessages: messages, now: time, onDiagnostic }); } catch (error) { report('compact-error', error); }
+    try { compactEquivalencesIfNeeded(session, config, { ...services(), incomingMessages: messages, now: time, onDiagnostic }); } catch (error) { report('compact-error', error); }
     const decision = await next();
     if (!decision || decision.kind === 'reject' || signal?.aborted) return decision;
+    const additions = [];
+    const events = readSessionEvents(session);
+    const { surfaceEvents: evs, lastLayerIdx } = inspectLayers(session, events);
+    const incoming = decision.messages ?? [];
     try {
-      const nudge = evaluateUnconvertedNudge(session, decision.messages, config, { onDiagnostic });
-      if (nudge) return { ...decision, messages: [...decision.messages, nudge] };
+      const legend = imageLegend(session, evs, incoming, events);
+      if (legend) additions.push(legend);
+    } catch (error) { report('image-id-error', error); }
+    try {
+      const state = evaluatePressure({ ...services(), session, incoming, evs, lastLayerIdx, config, onDiagnostic });
+      if (state) additions.push(buildPressureMessage(state));
     } catch (error) { report('nudge-error', error); }
-    return decision;
+    return additions.length ? { ...decision, messages: [...incoming, ...additions] } : decision;
   };
 }

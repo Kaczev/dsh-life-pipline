@@ -58,21 +58,17 @@ export function buildFocusLayerMessage(args, now = Date.now()) {
   });
 }
 
-export function buildPressureMessage() {
+export function buildPressureMessage(state) {
+  const critical = state.level === 'critical';
+  const subject = state.reason === 'both' ? 'context and image' : state.reason;
   return createFocusUserMessage({
-    text: '<system-reminder>\nContext has reached the size threshold.\n</system-reminder>',
-    source: { kind: FOCUS_SOURCE_KIND, layer: 'pressure', form: 'notice', summary: '聚焦 · 上下文空间提醒' },
-  });
-}
-
-export function buildNudgeMessage() {
-  return createFocusUserMessage({
-    text: '<system-reminder>\nUnfolded context has reached the reminder threshold.\n</system-reminder>',
+    text: `<system-reminder>\nFocus reminder: ${subject} pressure is ${state.level}.\n</system-reminder>`,
     source: {
+      ...state,
       kind: FOCUS_SOURCE_KIND,
-      layer: 'nudge',
+      layer: critical ? 'pressure' : 'nudge',
       form: 'notice',
-      summary: '聚焦 · 整理提醒',
+      summary: critical ? '聚焦 · 紧迫提醒' : '聚焦 · 整理提醒',
     },
   });
 }

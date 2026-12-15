@@ -8,7 +8,7 @@
 
 ### 安装与绑定主对话
 
-要求 DSH `>=0.2.0-rc.2`，Node.js `^22.19 || >=24`。
+要求 DSH `^0.3.0-rc.1`，Node.js `^22.19 || >=24`。
 
 1. 在 DSH 的插件管理中安装并启用 `dsh-life-pipline`。只需要其中几项功能时，也可以直接安装下表中的 `dsh-lpipe-*` 插件。每条管线只依赖生命核心 `dsh-life-core`，整合包可选。
 2. 打开 **设置 → Lpipe 设置**，选择一种方式绑定 LP 主对话。
@@ -28,7 +28,7 @@
 | 唤醒 `dsh-lpipe-wake` | 主对话闲置后自然唤醒，或在模型安排的时间继续。两种唤醒独立配置，投递时需要 DSH 正在运行且能够恢复主对话，唤醒可能产生模型用量。 | [唤醒](https://github.com/Kaczev/dsh-life-pipline/blob/main/components/dsh-lpipe-wake/README.md) |
 | 记忆 `dsh-lpipe-memory` | 保存模型的欲望、跨话题适用的设定，以及按情景组织的回忆和想法。默认每天按本机时间安排一次记忆回顾，可能产生模型用量。 | [记忆](https://github.com/Kaczev/dsh-life-pipline/blob/main/components/dsh-lpipe-memory/README.md) |
 | 语气 `dsh-lpipe-tone` | 把已保存的习惯用语写进系统提示词。清空并保存后可停用。 | [语气](https://github.com/Kaczev/dsh-life-pipline/blob/main/components/dsh-lpipe-tone/README.md) |
-| 聚焦 `dsh-lpipe-focus` | 长对话中保留决定、验证结果及其适用范围和未兑现的请求。宿主仍保留原始会话历史。 | [聚焦](https://github.com/Kaczev/dsh-life-pipline/blob/main/components/dsh-lpipe-focus/README.md) |
+| 聚焦 `dsh-lpipe-focus` | 根据上下文用量和可见图片数提醒模型整理长对话。模型可保留参考图片、决定、验证结果及其适用范围和未兑现的请求。 | [聚焦](https://github.com/Kaczev/dsh-life-pipline/blob/main/components/dsh-lpipe-focus/README.md) |
 
 ### 生效范围
 
@@ -46,7 +46,7 @@ Life Pipline is a set of plugins for DeepSeek Harness (DSH). Life Core binds the
 
 ### Install and bind the main conversation
 
-Requires DSH `>=0.2.0-rc.2` and Node.js `^22.19 || >=24`.
+Requires DSH `^0.3.0-rc.1` and Node.js `^22.19 || >=24`.
 
 1. In DSH Plugin Manager, install and enable `dsh-life-pipline`. If you only need a few features, install the corresponding `dsh-lpipe-*` plugins listed below. Each pipeline requires only `dsh-life-core`. The aggregate package is optional.
 2. Open **Settings → Lpipe 设置** and choose how to bind the LP main conversation.
@@ -66,7 +66,7 @@ Manage component switches on the aggregate package's detail page or in the indiv
 | Wake `dsh-lpipe-wake` | Resumes the main conversation after inactivity or at a time the model schedules. The two modes are configured separately. DSH must be running and able to recover the conversation to deliver a wake-up, which can incur model usage. | [Wake](https://github.com/Kaczev/dsh-life-pipline/blob/main/components/dsh-lpipe-wake/README.md) |
 | Memory `dsh-lpipe-memory` | Stores the model's wishes, settings that apply across topics, and recollections and thoughts organized by scene. A daily review is scheduled by default using the host's local time and can incur model usage. | [Memory](https://github.com/Kaczev/dsh-life-pipline/blob/main/components/dsh-lpipe-memory/README.md) |
 | Tone `dsh-lpipe-tone` | Adds a saved phrase to the system prompt. To turn it off, clear the phrase and save. | [Tone](https://github.com/Kaczev/dsh-life-pipline/blob/main/components/dsh-lpipe-tone/README.md) |
-| Focus `dsh-lpipe-focus` | Preserves decisions, verified results and their scope, and outstanding requests in long conversations. The host keeps the original conversation history. | [Focus](https://github.com/Kaczev/dsh-life-pipline/blob/main/components/dsh-lpipe-focus/README.md) |
+| Focus `dsh-lpipe-focus` | Uses token pressure and visible image count to prompt a fold. The model can keep selected images, decisions, verified results and their scope, and outstanding requests. | [Focus](https://github.com/Kaczev/dsh-life-pipline/blob/main/components/dsh-lpipe-focus/README.md) |
 
 ### Where each pipeline applies
 

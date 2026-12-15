@@ -166,11 +166,22 @@ test('panel field defaults and bounds strictly match host config.mjs', () => {
   }
   assert.deepEqual({ ...h.api.displayValues(DEFAULT_CONFIG) }, {
     idleMinutes: '60',
-    compactChars: '512K',
-    nudgeChars: '256K',
+    nudgePercent: '70',
+    pressurePercent: '85',
+    nudgeImages: '32',
+    pressureImages: '40',
   });
   assert.deepEqual({ ...h.api.DEFAULT_VALUES }, DEFAULT_CONFIG);
-  assert.equal(h.api.validateDraft({ idleMinutes: '60', compactChars: '300K', nudgeChars: '320K' }).errors.nudgeChars, '未转化提醒线不能高于过线整理阈值。');
+  for (const key of ['nudgePercent', 'pressurePercent', 'nudgeImages', 'pressureImages']) {
+    for (const value of ['', '4K', '7,0', '1e1', '25.5', '0', '9999']) {
+      assert.ok(h.api.validateDraft({ ...DEFAULT_CONFIG, [key]: value }).errors[key], `${key} rejected ${value}`);
+    }
+  }
+  for (const [key, value, label] of [['nudgePercent', 85, '上下文'], ['nudgeImages', 41, '图片']]) {
+    const config = { ...DEFAULT_CONFIG, [key]: value };
+    assert.equal(h.api.validateDraft(config).errors[key], `${label}整理提醒线必须低于紧迫提醒线。`);
+    assert.equal(h.api.normalizeConfig(config), null);
+  }
   for (const key of ['allSessions', 'includeSubagents']) {
     assert.equal(h.api.normalizeConfig({ ...DEFAULT_CONFIG, [key]: 'false' }), null);
   }
@@ -217,10 +228,14 @@ test('panel handles load failure with retry protection, and supports edit, reset
 
   tree = walk(h.render(rpc));
   const inputs = tree.filter((n) => n.type === 'input');
-  assert.deepEqual(inputs.map((node) => node.props.id), ['focus-idleMinutes', 'focus-compactChars', 'focus-nudgeChars']);
-  assert.equal(inputs[0].props.inputMode, 'numeric', 'idleMinutes uses numeric keypad');
-  assert.equal(inputs[1].props.inputMode, 'text', 'K/M fields use text inputMode so K/M/dot can be typed');
-  assert.match(inputs[1].props['aria-describedby'], /focus-compactChars-range focus-compactChars-unit/);
+  assert.deepEqual(inputs.map((node) => node.props.id), ['focus-idleMinutes', 'focus-nudgePercent', 'focus-pressurePercent', 'focus-nudgeImages', 'focus-pressureImages']);
+  assert.deepEqual(inputs.map(n => tree.find(item => item.props.id === `${n.props.id}-unit`).children[0]), ['分钟', '%', '%', '张', '张']);
+  for (const { props } of inputs) {
+    assert.equal(props.inputMode, 'numeric');
+    for (const id of props['aria-describedby'].split(' ')) assert.ok(tree.some(n => n.props.id === id), id);
+    assert.ok(props['aria-describedby'].includes(props.id === 'focus-idleMinutes' ? 'focus-idle-hint' : 'focus-threshold-hint'));
+    assert.ok(tree.some(n => n.type === 'label' && n.props.htmlFor === props.id));
+  }
   assert.ok(tree.some((n) => n.type === 'h3' && n.children.includes('Lpipe Focus')), 'section header aligns with sibling Lpipe blocks');
   assert.ok(tree.some((n) => n.type === 'style' && String(n.children[0]).includes(':focus-within')), 'component style provides focus-within ring');
   const findBtn = (label) => tree.find((n) => n.type === 'button' && n.children.includes(label));
@@ -228,8 +243,12 @@ test('panel handles load failure with retry protection, and supports edit, reset
   assert.equal(findBtn('撤回').props.disabled, true);
   assert.equal(findBtn('恢复默认').props.disabled, true);
 
-  // Edit compactChars to 600K
-  inputs[1].props.onChange({ target: { value: '600K' } });
+  // Equal or inverted thresholds disable saving until corrected.
+  inputs[1].props.onChange({ target: { value: '85' } });
+  tree = walk(h.render(rpc));
+  assert.equal(findBtn('保存').props.disabled, true);
+  assert.equal(tree.find(n => n.props.id === 'focus-nudgePercent').props['aria-invalid'], true);
+  inputs[1].props.onChange({ target: { value: '65' } });
   tree = walk(h.render(rpc));
   assert.equal(findBtn('保存').props.disabled, false);
   assert.equal(findBtn('撤回').props.disabled, false);
@@ -241,7 +260,10 @@ test('panel handles load failure with retry protection, and supports edit, reset
   assert.equal(findBtn('保存').props.disabled, true);
 
   // Edit again and Save
-  tree.filter((n) => n.type === 'input')[0].props.onChange({ target: { value: '45' } });
+  const draft = { idleMinutes: 45, nudgePercent: 50, pressurePercent: 80, nudgeImages: 12, pressureImages: 24 };
+  for (const [key, value] of Object.entries(draft)) {
+    tree.find(n => n.props.id === `focus-${key}`).props.onChange({ target: { value: String(value) } });
+  }
   tree = walk(h.render(rpc));
   findBtn('保存').props.onClick();
   await tick();
@@ -250,7 +272,7 @@ test('panel handles load failure with retry protection, and supports edit, reset
   assert.equal(findBtn('保存').props.disabled, true);
   assert.equal(findBtn('恢复默认').props.disabled, false);
   assert.equal(calls.at(-1).method, 'focus.config.save');
-  assert.equal(calls.at(-1).payload.idleMinutes, 45);
+  assert.deepEqual({ ...calls.at(-1).payload }, draft);
 
   // Reset to defaults updates draft only until saved
   findBtn('恢复默认').props.onClick();
@@ -303,12 +325,12 @@ test('panel handles load failure with retry protection, and supports edit, reset
   assert.ok(switches().every(n => n.props.disabled));
   await tick();
   tree = walk(h.render(rpc));
-  assert.deepEqual({ ...calls.at(-1).payload }, { idleMinutes: 60, compactChars: 512000, nudgeChars: 256000 });
+  assert.deepEqual({ ...calls.at(-1).payload }, { idleMinutes: 60, nudgePercent: 70, pressurePercent: 85, nudgeImages: 32, pressureImages: 40 });
   assert.deepEqual(states(), [true, false]);
   assert.deepEqual(savedState, { ...DEFAULT_CONFIG, allSessions: true, includeSubagents: false });
   assert.equal(findBtn('保存').props.disabled, true);
 
-  tree.find(n => n.props.id === 'focus-nudgeChars').props.onChange({ target: { value: '600K' } });
+  tree.find(n => n.props.id === 'focus-nudgeImages').props.onChange({ target: { value: '40' } });
   tree = walk(h.render(rpc));
   assert.equal(findBtn('保存').props.disabled, true);
   failSave = true;
@@ -317,5 +339,5 @@ test('panel handles load failure with retry protection, and supports edit, reset
   tree = walk(h.render(rpc));
   assert.deepEqual(states(), [true, false]);
   assert.match(status(), /写入失败/);
-  assert.match(status(), /未转化提醒线不能高于/);
+  assert.match(status(), /图片整理提醒线必须低于/);
 });

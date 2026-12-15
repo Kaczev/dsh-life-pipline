@@ -114,8 +114,9 @@ function switchThumbStyle(on) {
 
 const grid = {
   display: 'grid',
-  gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))',
+  gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 210px), 1fr))',
   gap: '9px 10px',
+  marginTop: 10,
 };
 
 const field = { minWidth: 0 };
@@ -163,6 +164,7 @@ const foot = {
 const statusRow = {
   flex: '1 1 260px',
   minWidth: 0,
+  overflowWrap: 'anywhere',
   display: 'flex',
   alignItems: 'flex-start',
   gap: 6,
@@ -170,14 +172,18 @@ const statusRow = {
   lineHeight: 1.5,
   color: COLORS.muted,
 };
-const actions = { display: 'flex', gap: 6, alignItems: 'center', flex: 'none' };
+const actions = { display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' };
 const dot = { flex: 'none', width: 6, height: 6, marginTop: 4, borderRadius: 999, background: COLORS.faint };
 
 const FIELDS = Object.freeze([
-  { key: 'idleMinutes', label: '闲置整理时长（默认：60）', unit: '分钟', min: 5, max: 1440, fallback: 60, compact: false, rangeHint: '5–1440' },
-  { key: 'compactChars', label: '过线整理阈值（默认：512K）', unit: '字符', min: 32000, max: 4000000, fallback: 512000, compact: true, rangeHint: '32K–4M' },
-  { key: 'nudgeChars', label: '未转化提醒线（默认：256K）', unit: '字符', min: 16000, max: 2000000, fallback: 256000, compact: true, rangeHint: '16K–2M（≤ 过线）' },
+  { key: 'idleMinutes', label: '闲置整理时长（默认：60）', unit: '分钟', min: 5, max: 1440, fallback: 60 },
+  { key: 'nudgePercent', label: '上下文整理提醒线（默认：70%）', unit: '%', min: 1, max: 98, fallback: 70 },
+  { key: 'pressurePercent', label: '上下文紧迫提醒线（默认：85%）', unit: '%', min: 2, max: 99, fallback: 85 },
+  { key: 'nudgeImages', label: '图片整理提醒线（默认：32 张）', unit: '张', min: 1, max: 999, fallback: 32 },
+  { key: 'pressureImages', label: '图片紧迫提醒线（默认：40 张）', unit: '张', min: 2, max: 1000, fallback: 40 },
 ]);
+
+const THRESHOLDS = [['nudgePercent', 'pressurePercent', '上下文'], ['nudgeImages', 'pressureImages', '图片']];
 
 const SCOPE_LABELS = Object.freeze({ allSessions: '所有顶层对话生效', includeSubagents: '包含子智能体' });
 
@@ -187,36 +193,14 @@ const DEFAULT_VALUES = Object.freeze({
   ...Object.fromEntries(FIELDS.map((item) => [item.key, item.fallback])),
 });
 
-function compactValue(value) {
-  const number = Number(value);
-  if (!Number.isFinite(number)) return '';
-  if (number >= 1000000 && number % 100000 === 0) return `${number / 1000000}M`;
-  if (number >= 1000 && number % 100 === 0) return `${number / 1000}K`;
-  return String(number);
-}
-
-function formatFieldValue(item, value) {
-  return item.compact ? compactValue(value) : String(value);
-}
-
-function parseFieldValue(item, raw) {
-  const text = String(raw == null ? '' : raw).trim().replace(/,/g, '');
-  if (!text) return NaN;
-  if (!item.compact) {
-    if (!/^\d+$/.test(text)) return NaN;
-    const value = Number(text);
-    return Number.isSafeInteger(value) ? value : NaN;
-  }
-  const match = /^(\d+(?:\.\d+)?)\s*([km])?$/i.exec(text);
-  if (!match) return NaN;
-  const unit = match[2] ? match[2].toLowerCase() : '';
-  const value = Number(match[1]) * (unit === 'm' ? 1000000 : unit === 'k' ? 1000 : 1);
-  return Number.isSafeInteger(value) ? value : NaN;
+function parseFieldValue(raw) {
+  const text = String(raw ?? '').trim();
+  return /^\d+$/.test(text) ? Number(text) : NaN;
 }
 
 function displayValues(values) {
   return Object.fromEntries(
-    FIELDS.map((item) => [item.key, formatFieldValue(item, values?.[item.key] ?? item.fallback)]),
+    FIELDS.map((item) => [item.key, String(values?.[item.key] ?? item.fallback)]),
   );
 }
 
@@ -229,21 +213,19 @@ function validateDraft(draft = {}) {
       errors[item.key] = `${item.label.split('（')[0]}不能为空。`;
       continue;
     }
-    const parsed = parseFieldValue(item, raw);
+    const parsed = parseFieldValue(raw);
     if (!Number.isSafeInteger(parsed)) {
-      errors[item.key] = item.compact
-        ? `${item.label.split('（')[0]}必须是整数，或带 K/M 的数字。`
-        : `${item.label.split('（')[0]}必须是整数。`;
+      errors[item.key] = `${item.label.split('（')[0]}必须是整数。`;
       continue;
     }
     if (parsed < item.min || parsed > item.max) {
-      errors[item.key] = `${item.label.split('（')[0]}需在 ${formatFieldValue(item, item.min)}–${formatFieldValue(item, item.max)} 之间。`;
+      errors[item.key] = `${item.label.split('（')[0]}需在 ${item.min}–${item.max} 之间。`;
       continue;
     }
     values[item.key] = parsed;
   }
-  if (!errors.compactChars && !errors.nudgeChars && values.nudgeChars > values.compactChars) {
-    errors.nudgeChars = '未转化提醒线不能高于过线整理阈值。';
+  for (const [nudge, pressure, label] of THRESHOLDS) {
+    if (values[nudge] >= values[pressure]) errors[nudge] = `${label}整理提醒线必须低于紧迫提醒线。`;
   }
   return { values, errors };
 }
@@ -262,7 +244,7 @@ function normalizeConfig(raw) {
     }
     config[item.key] = value;
   }
-  if (config.nudgeChars > config.compactChars) return null;
+  if (THRESHOLDS.some(([nudge, pressure]) => config[nudge] >= config[pressure])) return null;
   return config;
 }
 
@@ -279,7 +261,7 @@ function payloadOf(values) {
 
 function draftMatchesConfig(draft, config) {
   if (!draft || !config) return false;
-  return FIELDS.every((item) => parseFieldValue(item, draft[item.key]) === config[item.key]);
+  return FIELDS.every((item) => parseFieldValue(draft[item.key]) === config[item.key]);
 }
 
 function toneColor(tone) {
@@ -312,7 +294,8 @@ function fieldView(item, form, errors, disabled, onChange) {
   const id = `focus-${item.key}`;
   const rangeId = `${id}-range`;
   const unitId = `${id}-unit`;
-  const describedBy = error ? `${rangeId} ${unitId} focus-status-text` : `${rangeId} ${unitId}`;
+  const hintId = item.key === 'idleMinutes' ? 'focus-idle-hint' : 'focus-threshold-hint';
+  const describedBy = `${rangeId} ${unitId} ${hintId}${error ? ' focus-status-text' : ''}`;
   return h(
     'div',
     { key: item.key, style: field },
@@ -320,7 +303,7 @@ function fieldView(item, form, errors, disabled, onChange) {
       'div',
       { style: fieldHead },
       h('label', { htmlFor: id, style: fieldName }, item.label),
-      h('span', { id: rangeId, style: fieldRange }, item.rangeHint),
+      h('span', { id: rangeId, style: fieldRange }, `${item.min}–${item.max}`),
     ),
     h(
       'div',
@@ -332,7 +315,7 @@ function fieldView(item, form, errors, disabled, onChange) {
       h('input', {
         id,
         type: 'text',
-        inputMode: item.compact ? 'text' : 'numeric',
+        inputMode: 'numeric',
         autoComplete: 'off',
         spellCheck: false,
         'aria-invalid': Boolean(error),
@@ -388,10 +371,17 @@ function FocusForm({
   return h(
     'div',
     null,
-    h('p', { style: desc }, '用等效层保留一段工作中的定义、经验、决策依据或结论。上下文过线或会话闲置时，只回收后续层明确替代的旧层。'),
+    h('p', { style: desc }, '聚焦时，模型把早先的对话整理成等效层，保留关键结论和选定的参考图片。'),
     scopeSwitch('allSessions', allSessions, '关闭时仅选中绑定的 LP 主会话；开启时选中所有顶层对话。', scopeBusy, onToggleScope),
     scopeSwitch('includeSubagents', includeSubagents, '仅对所选顶层对话下的子智能体生效。每个子智能体独立整理自己的上下文。', scopeBusy, onToggleScope),
-    h('div', { style: grid }, FIELDS.map((item) => fieldView(item, form, errors, saving, onChange))),
+    h('div', { style: { ...grid, alignItems: 'center' } },
+      fieldView(FIELDS[0], form, errors, saving, onChange),
+      h('div', { id: 'focus-idle-hint', style: { ...scopeHint, color: COLORS.muted } }, '会话闲置满这段时间后，管线在下次请求时只回收已被替代的旧层，不会自动折叠对话。'),
+    ),
+    h('p', { id: 'focus-threshold-hint', style: { ...desc, margin: '12px 0 0' } }, '上下文用量按预计触发 DSH 压缩时的 token 数计算百分比。图片按当前可见张数计算。达到紧迫提醒线时，管线会提示模型优先整理。'),
+    ...THRESHOLDS.map(([nudge, pressure]) => h('div', { key: nudge, style: grid },
+      [nudge, pressure].map((key) => fieldView(FIELDS.find(item => item.key === key), form, errors, saving, onChange)),
+    )),
     h(
       'div',
       { style: foot },
@@ -742,8 +732,6 @@ module.exports = {
     PANEL_SLOT,
     PANEL_ID,
     PANEL_ORDER,
-    compactValue,
-    formatFieldValue,
     parseFieldValue,
     displayValues,
     validateDraft,

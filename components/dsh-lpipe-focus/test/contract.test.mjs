@@ -17,13 +17,14 @@ const trace = (seq, id, args) => ({ seq, type: 'tool/call', data: { turn: 1, ste
 
 test('only context is required and neither a milestone nor an upcoming reply triggers a fold', async () => {
   const tool = createFocusEquateTool();
-  assert.match(FOCUS_SYSTEM_PROMPT, /substantial context .*context space is running low/);
+  assert.match(FOCUS_SYSTEM_PROMPT, /substantial history .*context or image pressure reminder/);
+  assert.match(FOCUS_SYSTEM_PROMPT, /At critical pressure, fold before continuing other work/);
   assert.match(FOCUS_SYSTEM_PROMPT, /within their original scope unless new evidence changes them/);
   assert.doesNotMatch(FOCUS_SYSTEM_PROMPT, /before a reply|next substantive/);
   assert.match(tool.description, /proposals, decisions, attempts, and verified results/);
   assert.deepEqual(tool.parameters.required, ['context']);
   assert.equal(tool.parameters.additionalProperties, false);
-  assert.deepEqual(Object.keys(tool.parameters.properties), ['context', 'outstanding', 'supersedes']);
+  assert.deepEqual(Object.keys(tool.parameters.properties), ['context', 'images', 'outstanding', 'supersedes']);
   assert.equal(tool.parameters.properties.outstanding.items.type, 'string');
   assert.equal((await tool.execute({ context: 'Done.' })).key, 'f1');
   for (const extra of [legacy('old'), { next: [] }, { todos: [] }, { outstanding: [{}] }, { context: null }]) {

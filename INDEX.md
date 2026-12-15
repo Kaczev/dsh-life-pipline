@@ -2,7 +2,7 @@
 
 `dsh-life-pipline` 是聚合安装入口，选择生命核心和独立管线。共享设置与主会话逻辑由核心提供，根 `src/` 负责兼容转发及聚合激活。查现行行为时，从对应组件导航进入源码和测试。HTML 设计稿仅用于对照外观。
 
-- [聚焦管线导航](components/dsh-lpipe-focus/INDEX.md)：长上下文折叠、未兑现请求的恢复、跨轮提醒去重和 `supersedes` 回收；[局部设计](不入库/设计/dsh-lpipe-focus-配置块.html)。
+- [聚焦管线导航](components/dsh-lpipe-focus/INDEX.md)：多模态折叠、参考图与未兑现请求、上下文及图片压力提醒和 `supersedes` 回收。
 - [语气管线导航](components/dsh-lpipe-tone/INDEX.md)介绍如何用习惯用语生成提示词，以及 LP 主对话与所有顶层对话的生效范围。
 - [语气设置块](components/dsh-lpipe-tone/client/panel.js)提供单行习惯用语输入框，可保存或撤回草稿。见[客户端产物](components/dsh-lpipe-tone/lib/client.js)和[面板回归](components/dsh-lpipe-tone/test/client.test.mjs)。
 - [生命核心导航](components/dsh-life-core/INDEX.md)：共享设置、隔离、数据路径与前置协调。

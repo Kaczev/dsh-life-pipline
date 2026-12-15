@@ -9,6 +9,7 @@ import { refreshAgentToolScopes } from 'dsh-life-core/main-session';
 import { apply } from '../src/index.js';
 import { DEFAULT_CONFIG, saveConfig } from '../src/config.mjs';
 import { FOCUS_SOURCE_KIND } from '../src/render.mjs';
+import { charsOfMessage } from '../src/surface.mjs';
 import { FOCUS_TOOL_NAME, FocusToolArgsError, validateFocusEquateArgs } from '../src/tools.mjs';
 import { FakeAgentToolRegistry } from '../../../test/support/agent-tool-registry.mjs';
 
@@ -39,6 +40,8 @@ class FakeSession {
   get seq() {
     return this.log.length;
   }
+
+  requestContext() { return { contextWindow: 105536 }; }
 
   setClock(ms) {
     this._clock = ms;
@@ -181,6 +184,7 @@ const toolResultMsg = (turn, step, callId, text, isError = false) => ({
   },
 });
 
+const testPressure = { nudgePercent: 50, pressurePercent: 80 };
 function createPluginHarness() {
   const dshHome = mkdtempSync(join(tmpdir(), 'lpipe-focus-test-'));
   const prevHome = process.env.DSH_HOME;
@@ -202,7 +206,21 @@ function createPluginHarness() {
   const disposers = [];
 
   const owners = new WeakMap();
+  const services = {
+    tokenMeter: {
+      estimateMessage: charsOfMessage,
+      measure(session) {
+        const nodes = session.surface.nodes.map(seq => {
+          const ev = session.eventAt(seq);
+          return { seq, tokens: charsOfMessage(ev.type === 'user/message' ? ev.data : ev.data.message) };
+        });
+        return { nodes, totalTokens: nodes.reduce((sum, node) => sum + node.tokens, 0) };
+      },
+    },
+    attachments: { async readImage(ref) { if (ref.attachmentId === 'missing') throw new Error('gone'); } },
+  };
   const ctx = {
+    get: key => services[key],
     subagents: { rootOf(agent) {
       if (owners.has(agent)) return owners.get(agent);
       if (agent.session?.header?.origin === 'subagent' || agent.options?.subagentDepth) throw Error('not managed');
@@ -259,7 +277,8 @@ function createPluginHarness() {
   apply(ctx, { root: focusDir, now: () => currentNow }, { AgentToolRegistry: TrackingAgentToolRegistry });
 
   const addAgent = agent => {
-    if (!agents.includes(agent)) agents.push(agent);
+    if (agents.includes(agent)) return;
+    agents.push(agent);
     for (const listener of createdListeners) listener({ agent });
   };
 
@@ -358,8 +377,7 @@ test('unconverted nudge fires once per span, not again on growth or new requests
   try {
     saveConfig({
       idleMinutes: 60,
-      compactChars: 200000,
-      nudgeChars: 20000,
+      ...testPressure, pressurePercent: 95,
     }, h.focusDir);
 
     const session = new FakeSession('main-session');
@@ -369,7 +387,7 @@ test('unconverted nudge fires once per span, not again on growth or new requests
     session.append('assistant/message', assistantToolCallMsg(1, 1, [{ id: 'r1', name: 'read', args: { file_path: 'huge.txt' } }]), { surfaceOp: 'append' });
     session.append('tool/result', toolResultMsg(1, 1, 'r1', 'A'.repeat(21000)), { surfaceOp: 'append' });
 
-    // Step 2: unconvertedChars >= 20000 -> injects 1 nudge
+    // The test meter charges one token per character against a 40K budget.
     const d1 = await h.runPreStep(agent, [], { turn: 1, step: 2 });
     assert.equal(d1.messages.length, 1);
     const nudgeMsg = d1.messages[0];
@@ -409,7 +427,7 @@ test('unconverted nudge fires once per span, not again on growth or new requests
 test('nudge counts unfinished work across turns and replay, pacing reminders until a successful fold', async () => {
   const h = createPluginHarness();
   try {
-    saveConfig({ nudgeChars: 20000 }, h.focusDir);
+    saveConfig(testPressure, h.focusDir);
     let session = new FakeSession();
     const append = (type, data) => session.append(type, data, { surfaceOp: 'append' });
     const check = (turn, messages = []) => h.runPreStep({ id: session.id, session }, messages, { turn, step: 1 });
@@ -417,22 +435,22 @@ test('nudge counts unfinished work across turns and replay, pacing reminders unt
     seedBaseLayer(session);
     append('user/message', userMsg('Inspect the first part'));
     work(1, 10000);
-    const largeRequest = userMsg('u'.repeat(30000));
-    assert.deepEqual((await check(1, [largeRequest])).messages, [largeRequest], 'incoming user bytes do not advance the reminder meter');
+    const largeRequest = userMsg('u'.repeat(5000));
+    assert.deepEqual((await check(1, [largeRequest])).messages, [largeRequest], 'below the shared token threshold');
     session.append('turn/end', { turn: 1, reason: { kind: 'completed' } });
     session.append('turn/start', { turn: 2 });
     append('user/message', largeRequest);
     append('assistant/message', assistantToolCallMsg(2, 1, [{ id: 'skill', name: 'skill', args: { name: 'example' } }]));
-    append('tool/result', toolResultMsg(2, 1, 'skill', 's'.repeat(30000)));
+    append('tool/result', toolResultMsg(2, 1, 'skill', 's'.repeat(3000)));
     const head = session.surface.nodes[0];
-    work(2, 9999);
-    assert.deepEqual((await check(2)).messages, [], 'user and skill bytes neither add to nor erase work');
-    work(2, 1);
+    work(2, 1000);
+    assert.deepEqual((await check(2)).messages, [], 'user and skill inputs count toward the shared budget');
+    work(2, 1000);
     session = replaySession(session);
     const first = (await check(2)).messages;
     assert.equal(first.length, 1, 'two subthreshold turns reach the threshold together');
     assert.equal(first[0].source.layer, 'nudge');
-    assert.match(first[0].content[0].text, /Unfolded context has reached the reminder threshold\./);
+    assert.match(first[0].content[0].text, /Focus reminder: context pressure is elevated\./);
     assert.deepEqual((await check(2, first)).messages, first, 'do not double-inject an incoming nudge');
     append('user/message', first[0]);
     work(2, 6000);
@@ -448,19 +466,35 @@ test('nudge counts unfinished work across turns and replay, pacing reminders unt
     const [conclusion] = focusEvents(session, 'equivalence');
     assert.deepEqual(session.surface.nodes, [head, conclusion.seq], 'the whole skill batch folds with earlier work, continue and both nudges');
     session = replaySession(session);
-    work(4, 19999);
+    work(4, 19000);
     assert.deepEqual((await check(4)).messages, [], 'pre-fold work and nudges stay out after resume');
-    work(4, 1);
+    work(4, 1000);
     assert.equal((await check(4)).messages[0]?.source.layer, 'nudge');
   } finally {
     h.cleanup();
   }
 });
 
+test('children gain the tool when ownership becomes available after agent/created', async () => {
+  const h = createPluginHarness();
+  try {
+    const root = { session: new FakeSession('main-session') };
+    const child = { session: Object.assign(new FakeSession('late-child'), { header: { origin: 'subagent' } }) };
+    h.addAgent(child);
+    assert.equal(h.hasTool(FOCUS_TOOL_NAME, child), false);
+    h.owners.set(child, root);
+    await h.runPreStep(child);
+    assert.equal(h.hasTool(FOCUS_TOOL_NAME, child), true);
+    h.owners.delete(child);
+    await h.runPreStep(child);
+    assert.equal(h.hasTool(FOCUS_TOOL_NAME, child), false);
+  } finally { h.cleanup(); }
+});
+
 test('active compaction lock avoidance, stale pre-seed lock handling, and strict LP main-session isolation', async () => {
   const h = createPluginHarness();
   try {
-    saveConfig({ ...DEFAULT_CONFIG, nudgeChars: 16000, compactChars: 64000 }, h.focusDir);
+    saveConfig(testPressure, h.focusDir);
 
     const session = new FakeSession('main-session');
     const mainAgent = { id: 'main-session', session };
@@ -949,10 +983,10 @@ test('a folded diagnostic exceeding the UTF-8 rolling budget is readable as one 
 });
 
 test('a changed definition keeps both meanings in order until a later layer explicitly covers both', async t => {
-  const { h, session, applyLayer, check } = fixture(t, { nudgeChars: 16000, compactChars: 32000 });
+  const { h, session, applyLayer, check } = fixture(t, testPressure);
   const [head] = seedBaseLayer(session);
   const prompt = h.sections[0].text({ scope: { id: session.id, session } });
-  assert.match(prompt, /substantial context/i);
+  assert.match(prompt, /substantial history/i);
   const tool = h.registeredTools.get(FOCUS_TOOL_NAME).tool;
   assert.match(tool.description, /Earlier layers remain unless superseded/i);
   const first = { key: 'launch-in-design', supersedes: [], definitions: point('In design, launch means the first internal demo.') };
@@ -984,7 +1018,7 @@ test('a changed definition keeps both meanings in order until a later layer expl
 });
 
 test('older tool receipts and conclusion sources are ordinary context, not equivalence boundaries', async t => {
-  const { h, session } = fixture(t, { nudgeChars: 16000, compactChars: 32000 });
+  const { h, session } = fixture(t, testPressure);
   const [head] = seedBaseLayer(session);
   appendSurface(session, 'assistant/message', assistantTextMsg(1, 1, 'a'.repeat(16000)));
   const old = { key: 'old-layer', supersedes: [], result: 'A historical conclusion.' };
@@ -1007,7 +1041,7 @@ test('older tool receipts and conclusion sources are ordinary context, not equiv
 });
 
 test('invalid equivalence sources do not reset the work meter, trigger pressure or fence off earlier work', async t => {
-  const { session, check, applyLayer } = fixture(t, { nudgeChars: 16000, compactChars: 32000 });
+  const { session, check, applyLayer } = fixture(t, testPressure);
   const [head] = seedBaseLayer(session);
   appendSurface(session, 'assistant/message', assistantTextMsg(1, 1, 'x'.repeat(16000)));
   const source = { kind: FOCUS_SOURCE_KIND, layer: 'equivalence', key: 'mixed', supersedes: [], definitions: point('New spelling.') };
@@ -1028,7 +1062,7 @@ test('invalid equivalence sources do not reset the work meter, trigger pressure 
 test('idle and pressure remove only explicitly superseded layers, preserving full active history and unrelated tail nodes', async t => {
   for (const trigger of ['idle', 'pressure']) {
     await t.test(trigger, async t => {
-      const { h, session, check, applyLayer } = fixture(t, { idleMinutes: 5, compactChars: 32000, nudgeChars: 20000 });
+      const { h, session, check, applyLayer } = fixture(t, { idleMinutes: 5, ...testPressure });
       const [head] = seedBaseLayer(session);
       const a = layer('original-location', 'The first manifest was under src.');
       const keep = layer('original-constraints', 'Keep intact: ' + 'x'.repeat(4700) + ' END_OF_RECORD', { work_done: 'Captured the original constraints.' });
@@ -1055,7 +1089,7 @@ test('idle and pressure remove only explicitly superseded layers, preserving ful
 });
 
 test('low-space notices do not evict or truncate valid layers and are deduplicated on input and replay', async t => {
-  const { h, session, check, applyLayer } = fixture(t, { nudgeChars: 16000, compactChars: 32000 });
+  const { h, session, check, applyLayer } = fixture(t, testPressure);
   const [head] = seedBaseLayer(session);
   const record = layer('full-result', 'a'.repeat(7000) + ' EXACT_END', { work_done: point('Verified the full record.') });
   await applyLayer(record);
@@ -1080,7 +1114,7 @@ test('the public tool requires only nonblank context and accepts no action hints
   const { h } = fixture(t);
   assert.deepEqual([...h.registeredTools.keys()], ['focus_equate']);
   const parameters = h.registeredTools.get(FOCUS_TOOL_NAME).tool.parameters;
-  assert.deepEqual(Object.keys(parameters.properties), ['context', 'outstanding', 'supersedes']);
+  assert.deepEqual(Object.keys(parameters.properties), ['context', 'images', 'outstanding', 'supersedes']);
   assert.deepEqual(parameters.required, ['context']);
   for (const extra of [{ context: '' }, { context: '\n\t' }, { context: 'bad\x00char' }, { key: 'old' }, { next: [] }, { objective: 'obsolete' },
     { outstanding: [null] }, { outstanding: [' '] }, { outstanding: 'ship' }, { supersedes: null }, { supersedes: [12] }, { supersedes: ['missing'] },
@@ -1151,9 +1185,91 @@ test('idle, pressure and host compaction leave unconverted snapshots and legacy 
         session.append('compaction/end', { compactionId: 'native', turn: 1 });
       }
       const before = session.surface.nodes;
-      await check(mode === 'pressure' ? [userMsg('z'.repeat(DEFAULT_CONFIG.compactChars))] : []);
+      await check(mode === 'pressure' ? [userMsg('z'.repeat(DEFAULT_CONFIG.pressurePercent * 400))] : []);
       assert.deepEqual(session.surface.nodes, before);
       assert.equal(session.surface.replaceGeneration, 0);
     });
   }
+});
+
+const photo = attachmentId => ({ type: 'image', attachment: { attachmentId, name: 'same.png', mediaType: 'image/png', width: 32, height: 32, bytes: 123 } });
+const withPhotos = (msg, ...keys) => ({ ...msg, content: [...msg.content, ...keys.map(photo)] });
+
+test('legend covers old, incoming, chat and tool images in order, without rewriting their owners', async t => {
+  const { session, check, h } = fixture(t, { nudgeImages: 3, pressureImages: 5 });
+  seedBaseLayer(session);
+  const chat = withPhotos(userMsg('chat', { kind: 'dsh-lpipe-chat' }), 'a');
+  appendSurface(session, 'user/message', chat);
+  appendSurface(session, 'assistant/message', assistantToolCallMsg(1, 1, [{ id: 'read', name: 'read_image', args: {} }]));
+  const result = toolResultMsg(1, 1, 'read', 'Preview');
+  result.message = withPhotos(result.message, 'b', 'a');
+  appendSurface(session, 'tool/result', result);
+  const incoming = withPhotos(userMsg('compare'), 'c', 'd');
+  const decision = await check([incoming]);
+  const [original, legend, reminder] = decision.messages;
+  assert.equal(original, incoming);
+  assert.match(legend.content[0].text, /I1 \| I2 I1 \| I3 I4/);
+  assert.equal(reminder.source.reason, 'image');
+  assert.equal(reminder.source.level, 'critical');
+  assert.deepEqual((await check(decision.messages)).messages, decision.messages);
+  for (const msg of decision.messages) appendSurface(session, 'user/message', msg);
+  assert.deepEqual((await check()).messages, []);
+  const restored = replaySession(session);
+  assert.deepEqual((await h.runPreStep({ session: restored })).messages, []);
+  const more = withPhotos(userMsg('again'), 'a', 'e');
+  assert.match((await h.runPreStep({ session: restored }, [more])).messages[1].content[0].text, /I1 I5/);
+});
+
+test('a real tool receipt retains only selected blocks across replay, protected prompt updates, cleanup and clear', async t => {
+  const { session, h } = fixture(t, { idleMinutes: 5 });
+  seedBaseLayer(session);
+  appendSurface(session, 'user/message', withPhotos(userMsg('draft '.repeat(200)), 'a', 'b', 'c'));
+  const update = sysMsg('Keep this instruction');
+  update.message.source.sections = [{ name: 'tool:changed', state: 'active', order: 1, contentIndex: 0 }];
+  const anchor = appendSurface(session, 'system/message', update);
+  const tool = h.registeredTools.get(FOCUS_TOOL_NAME).tool;
+  const fold = async (s, args) => {
+    appendRead(s, `read-${s.seq}`, 'history '.repeat(500));
+    const step = s.seq, id = `fold-${step}`;
+    appendSurface(s, 'assistant/message', assistantToolCallMsg(1, step, [{ id, name: FOCUS_TOOL_NAME, args }]));
+    const receipt = await tool.execute(args, { agent: { session: s } });
+    appendSurface(s, 'tool/result', toolResultMsg(1, step, id, receipt.summary));
+    await h.runPreStep({ session: s });
+    assert.equal(s.surface.nodes.includes(anchor.seq), true);
+    assert.equal(focusEvents(s, 'equivalence').at(-1).data.source.key, receipt.key);
+    return s.surface.nodes.flatMap(n => {
+      const ev = s.eventAt(n);
+      return (ev.data.content ?? ev.data.message.content).filter(b => b.type === 'image').map(b => b.attachment.attachmentId);
+    });
+  };
+  assert.deepEqual(await fold(session, { context: 'I3 and I1', images: ['I3', 'I1'], outstanding: ['deliver'] }), ['c', 'a']);
+  const restored = replaySession(session);
+  assert.deepEqual(await fold(restored, { context: 'retain' }), ['c', 'a']);
+  assert.deepEqual(focusEvents(restored, 'references')[0].data.source.entries, point('deliver'));
+  assert.deepEqual(await fold(restored, { context: 'change', images: ['I2'], supersedes: ['f1', 'f2'] }), ['b']);
+  h.setNow(h.getNow() + 6 * 60000);
+  await h.runPreStep({ session: restored });
+  assert.deepEqual(focusEvents(restored, 'equivalence').map(e => e.data.source.key), ['f3']);
+  assert.deepEqual(focusEvents(restored, 'references').map(e => e.data.source.images), [['I2']]);
+  assert.deepEqual(await fold(restored, { context: 'clear', images: [] }), []);
+  assert.deepEqual(focusEvents(restored, 'outstanding')[0].data.source.entries, point('deliver'));
+  assert.deepEqual(await fold(replaySession(restored), { context: 'still empty' }), []);
+});
+
+test('bad IDs, missing files, excessive cost and replayed invalid references never authorize a replacement', async t => {
+  const { h, session, agent, check } = fixture(t);
+  seedBaseLayer(session);
+  appendSurface(session, 'user/message', withPhotos(userMsg('small'), 'missing'));
+  const tool = h.registeredTools.get(FOCUS_TOOL_NAME).tool;
+  for (const images of [null, 'I1', ['I0'], ['I1', 'I1'], ['I99'], ['I1'], ['a.png'], [5]]) {
+    await assert.rejects(tool.execute({ context: 'bad', images }, { agent }), FocusToolArgsError);
+  }
+  appendCheckpoint(session, 'bad', { context: 'invalid', images: ['I2'] });
+  appendSurface(session, 'user/message', withPhotos(userMsg('later'), 'cannot-authorize-earlier'));
+  await check();
+  assert.deepEqual(focusEvents(session, 'equivalence'), []);
+  const args = { context: 'larger'.repeat(500) };
+  appendSurface(session, 'assistant/message', assistantToolCallMsg(1, 3, [{ id: 'long', name: FOCUS_TOOL_NAME, args }]));
+  await assert.rejects(tool.execute(args, { agent }), /would not shrink/);
+  assert.deepEqual(focusEvents(session, 'equivalence'), []);
 });

@@ -4,9 +4,11 @@ export const FOCUS_PROMPT_ORDER = 712;
 export const FOCUS_SYSTEM_PROMPT = [
   '## Context equivalence (`focus_equate`)',
   '',
-  'Context equivalence preserves what matters when earlier conversation is replaced by a shorter account.',
+  'A fold replaces earlier conversation with a shorter account and selected images, preserving what you need to continue.',
   '',
-  'Fold when substantial context is no longer needed verbatim or context space is running low.',
+  'Fold when substantial history no longer needs to remain verbatim or a context or image pressure reminder arrives.',
+  '',
+  'At critical pressure, fold before continuing other work.',
   '',
   'Preserved conclusions and results remain valid within their original scope unless new evidence changes them.',
 ].join('\n');
