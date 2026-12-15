@@ -120,6 +120,11 @@ test('full schedule rejects appends rather than confirming a silently discarded 
 
 test('wake schema and dispatch both reject fields from other actions', async () => {
   const { tool, calls } = setup();
+  assert.match(tool.description, /Verify the plan and switch in the result/);
+  assert.match(tool.description, /pause only natural wakes/);
+  for (const branch of tool.parameters.oneOf) {
+    assert.equal(Object.hasOwn(branch.properties.action, 'description'), false);
+  }
   assert.deepEqual(tool.parameters.oneOf.map(branch => [
     branch.properties.action.const, branch.required, Object.keys(branch.properties), branch.additionalProperties,
   ]), [

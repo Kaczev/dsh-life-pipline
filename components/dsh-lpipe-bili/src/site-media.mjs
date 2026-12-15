@@ -1,5 +1,5 @@
 import { BiliError, biliApiError, biliErrorResult, cleanText, isBiliCdn, requireVideoPart, videoId, videoPart } from './api.mjs';
-import { fetchSpriteIndex } from './vendor/storyboard/lib/sprite-index.js';
+import { checkShape, fetchSpriteIndex, trimIndexToGrid } from './vendor/storyboard/lib/sprite-index.js';
 import { fetchDanmaku, isAd, summarizeDanmaku, formatDanmaku } from './vendor/storyboard/lib/danmaku.js';
 
 const MB = 1024 * 1024;
@@ -74,8 +74,11 @@ function publicMedia(api, signal) {
           // Route invalid tables through the upstream shape-check retry, too.
           return Response.json({...body, data:{...body.data, index:[]}});
         }
-        if (Array.isArray(index) && Array.isArray(image) && index.length>(image.length-1)*cells && index.length<=image.length*cells) {
-          if (timestamps+index.length>MAX_TIMESTAMPS || sheets+image.length>MAX_SHEETS) throw new IndexLimit();
+        if (Array.isArray(index) && Array.isArray(image)) {
+          // Budget the usable cells before fetching any sheets. The helper needs the raw tail for its warning.
+          const trimmed = trimIndexToGrid(index, cells*image.length);
+          const shape = checkShape({index:trimmed.index, imgXLen:img_x_len, imgYLen:img_y_len, sheets:image.length});
+          if (shape.ok && (timestamps+shape.actual>MAX_TIMESTAMPS || sheets+image.length>MAX_SHEETS)) throw new IndexLimit();
         }
       }
       return Response.json(body);

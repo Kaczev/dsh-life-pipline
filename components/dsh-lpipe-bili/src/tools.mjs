@@ -54,28 +54,28 @@ export function createTools({api, watch, site, login, status, saveQr, signal:hos
     },
   });
   return [
-    tool('bili_browse', 'Find Bilibili videos by keyword, uploader, or related video. Combine selectors to narrow the results. Omit all selectors for homepage recommendations.', {
+    tool('bili_browse', 'Get homepage recommendations by default. Combine filters to narrow results. Resume with cursor alone or with limit.', {
       query:{type:'string', minLength:1, maxLength:200, description:'Search keywords.'},
       mid:{type:'string', pattern:'^[1-9][0-9]{0,19}$', description:'Uploader ID.'},
       video:{...video, description:'BV ID or Bilibili video URL to find related videos for.'},
       page:{...page, description:'Starting results page. Defaults to 1.'},
-      limit:{type:'integer', minimum:1, maximum:30, description:'Maximum number of videos to return. Defaults to 12 for homepage recommendations or 20 otherwise.'},
-      cursor:{type:'string', minLength:1, maxLength:128, description:'`nextCursor` from the previous result. Use alone or with `limit`.'},
+      limit:{type:'integer', minimum:1, maximum:30, description:'Video limit. Default: 12 on the homepage, 20 elsewhere.'},
+      cursor:{type:'string', minLength:1, maxLength:128, description:'nextCursor from the previous result.'},
     }, [], (args,signal)=>browse(api,args,signal)),
-    tool('bili_video', '`info` returns video details and parts. `comments` reads the comment section. `subtitles` reads site captions. `storyboard` returns sampled frames and available site captions from a time range. `index` maps site thumbnails to timestamps, with sampled frames if the timeline is unavailable. `danmaku` reads or summarizes timed viewer messages.', {
+    tool('bili_video', 'Use info for details and up to 200 parts, comments for the whole discussion, index for timed thumbnails with possible frame fallback, storyboard for sampled frames with available site captions, subtitles for captions alone, or danmaku for timed viewer reactions.', {
       video,
       action:{type:'string', enum:videoActions, description:'Video view. Defaults to `info`.'},
       page:{...page, description:'Comment or reply page. Defaults to 1.'},
-      root:{type:'string', pattern:'^[0-9]{1,20}$', description:'Parent comment ID for replies. Omit or use `0` for top comments.'},
-      part:{anyOf:[{type:'integer', minimum:1, maximum:200}, {type:'string', enum:['all']}], description:"Video part. Defaults to the URL's `p` value or 1, except `info` lists all parts when none is selected. Use `all` to index every part."},
-      from:{...seconds, description:'Start time in seconds for subtitles or storyboard. Defaults to 0.'},
-      to:{...seconds, description:'End time in seconds for subtitles or storyboard. Defaults to 600 seconds after `from` for subtitles or 180 for storyboard, capped at the end of the part. Storyboards cover up to 600 seconds per call.'},
+      root:{type:'string', pattern:'^[0-9]{1,20}$', description:'Parent comment ID for replies.'},
+      part:{anyOf:[{type:'integer', minimum:1, maximum:200}, {type:'string', enum:['all']}], description:'Part number (URL p or 1 for playback). Only index accepts all. Omit for comments.'},
+      from:{...seconds, description:'Start in seconds for subtitles or storyboard. Default: 0.'},
+      to:{...seconds, description:'End in seconds, capped at part end. Default span: 600s for subtitles, 180s for storyboard (max 600s for storyboard).'},
     }, ['video'], (args,signal)=>videoView({
       info:(fields,s)=>api.video(fields,s), comments:(fields,s)=>api.comments(fields,s),
       subtitles:(fields,s)=>api.subtitles(fields,s), storyboard:watch,
       index:(fields,s)=>site.index(fields,s), danmaku:(fields,s)=>site.danmaku(fields,s),
     },args,signal)),
-    tool('bili_account', '`status` shows login status, video-processing prerequisites, and download retention. `begin` returns a login QR code. `poll` checks scan progress and saves the confirmed login. `cancel` ends a pending login.', {
+    tool('bili_account', 'Use status for login state, video prerequisites and download retention. Use begin for QR login, poll to check and save a confirmed login, or cancel to stop.', {
       action:{type:'string', enum:['status','begin','poll','cancel'], description:'Account operation. Defaults to `status`.'},
     }, [], async ({action='status'})=>{
       if (action==='status') return status();

@@ -7,16 +7,16 @@ function parameters(kind, limit) {
     additionalProperties: false,
     ...(kind === 'settings' ? { required: ['action', 'id'] } : {}),
     properties: {
-      action: { type: 'string', enum: ['update', 'remove'], description: 'Operation to perform.' },
-      id: { type: 'string', description: 'Exact ID of an existing entry, or a new lowercase alphanumeric ID with optional single hyphens, up to 32 characters. The `ui-` prefix is reserved for IDs assigned by the settings page.' },
-      text: { type: 'string', description: `Full entry text. Limit: ${limit} characters.` },
+      action: { type: 'string', enum: ['update', 'remove'] },
+      id: { type: 'string', description: 'Exact entry ID. New IDs cannot start with ui-. Use up to 32 lowercase ASCII letters or digits with single internal hyphens.' },
+      text: { type: 'string', description: `Full entry, up to ${limit} characters.` },
     },
   };
 }
 
 const toolInfo = {
-  wishes: ['memory_wish', 'Call with no arguments to read the current wish list. To add or replace an entry, pass `action: "update"` with `id` and `text`. To delete an entry, pass `action: "remove"` with `id`. Each successful call returns the current list.'],
-  settings: ['memory_setting', 'Read the current settings from context. To create or replace a setting, pass `action: "update"` with `id` and `text`. To delete a setting, pass `action: "remove"` with `id`.'],
+  wishes: ['memory_wish', 'Read with no arguments. Use update with id and text to create or replace, or remove with id to delete. Success returns the current list.'],
+  settings: ['memory_setting', 'Read settings in context. Use update with id and text to create or replace, or remove with id to delete.'],
 };
 
 function renderResult(kind, result) {

@@ -132,12 +132,10 @@ export function apply(ctx, _config = {}, internals = {}) {
         interpolate: false,
         text: [
           '## Waking on your own',
-          'Between turns, you are inactive. Another turn begins when a message or background event reaches you. This pipeline provides two ways to wake with the passage of time: a natural wake after a configured period of inactivity, and a planned wake at a time you choose with `wake`. Each operates only while its corresponding wake switch is enabled.',
-          'You may use `wake` in any turn to choose when you want another turn, whether to return to something later or simply because you want to. This does not require a user request. For a particular time or delay, use a planned wake; natural wakes follow the idle interval and may be postponed by activity. Check the tool result to know whether your wake is scheduled and enabled.',
-          'Wake notices arrive as dsh-lpipe-wake background messages.',
-          '（自己醒来）means you stopped for a while and now have a turn to yourself. Nothing is required; doing nothing is valid.',
-          '（主动醒来）means a moment you planned with `wake` has arrived. The notice includes the reason you left for yourself. You may follow that plan or change your mind.',
-          'In a wake-notice turn, do not use ask_user_question: the user may be away, and its controls require the Harness UI.',
+          'A wake starts a turn. It never sends a message for you. If you intend to reach someone, send the message yourself when you wake.',
+          '（自己醒来）follows inactivity. Activity can postpone it. Nothing is required.',
+          '（主动醒来）marks a planned wake and includes your note. You may change your mind. You may use wake in any turn to return at a chosen time or after a delay, even without a task or user request.',
+          'Each kind fires only when enabled and idle. A saved plan may be disabled. In wake turns, do not use ask_user_question.',
         ].join('\n\n'),
       });
     } catch (error) {

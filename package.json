@@ -1,6 +1,6 @@
 {
   "name": "dsh-life-pipline",
-  "version": "1.0.15",
+  "version": "1.0.16",
   "workspaces": [
     "components/dsh-life-core",
     "components/dsh-lpipe-bili",
@@ -60,13 +60,13 @@
   },
   "dependencies": {
     "dsh-life-core": "^0.1.3",
-    "dsh-lpipe-chat": "^0.7.18",
-    "dsh-lpipe-home": "^0.2.6",
-    "dsh-lpipe-bili": "^0.4.4",
-    "dsh-lpipe-wake": "^0.2.16",
-    "dsh-lpipe-memory": "^2.1.2",
+    "dsh-lpipe-chat": "^0.7.19",
+    "dsh-lpipe-home": "^0.2.7",
+    "dsh-lpipe-bili": "^0.4.5",
+    "dsh-lpipe-wake": "^0.2.17",
+    "dsh-lpipe-memory": "^2.1.3",
     "dsh-lpipe-tone": "^1.0.1",
-    "dsh-lpipe-focus": "^4.0.0"
+    "dsh-lpipe-focus": "^4.1.0"
   },
   "devDependencies": {
     "@deepseek-ai/dsh-tools": "0.3.0-rc.1"

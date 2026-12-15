@@ -64,7 +64,7 @@ test('only QQ group own mentions change in notice/history projection; originals 
   assert.equal(row.text, text);
   for (const changed of [{ qqSelf: null }, { channel: 'weixin' }, { conversationKind: 'dm' }]) assert.equal(messageBody({ ...row, ...changed }), text);
   assert.equal(qqAccountGuidance(''), '');
-  assert.equal(qqAccountGuidance('Kaseria'), 'Your QQ bot account is named "Kaseria". In QQ group messages, mentions of this bot are displayed as @Kaseria.');
+  assert.equal(qqAccountGuidance('Kaseria'), 'Your QQ bot: "Kaseria" (group mention: @Kaseria).');
 });
 test('QQ channel attaches verified identity without rewriting raw text and keeps name on stop', async () => {
   const handlers = new Map(); const events = []; let finish;

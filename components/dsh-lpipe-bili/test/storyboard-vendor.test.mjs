@@ -31,8 +31,8 @@ async function listPaths(directory) {
 
 test('vendored snapshot matches the pinned inventory and SHA-256 hashes', async () => {
   assert.equal(manifest.name, 'dsh-video-storyboard');
-  assert.equal(manifest.version, '0.8.1');
-  assert.equal(manifest.commit, 'fa4477c7d4afa7feba3ccffa1c5c7f950b3d9028');
+  assert.equal(manifest.version, '0.8.4');
+  assert.equal(manifest.commit, 'fd0bca3177c5c69ae30de1baa59d32e3d00402d3');
   assert.deepEqual(manifest.entries, Object.keys(entryExports));
   assert.equal(manifestBytes.includes(0x0d), false, 'upstream.json must use LF');
   assert.deepEqual((await listPaths(snapshot)).sort(),

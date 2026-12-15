@@ -6,8 +6,8 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { isBuiltin } from 'node:module';
 
-const commit = 'fa4477c7d4afa7feba3ccffa1c5c7f950b3d9028';
-const version = '0.8.1';
+const commit = 'fd0bca3177c5c69ae30de1baa59d32e3d00402d3';
+const version = '0.8.4';
 const entries = ['pipeline.js', 'ytdlp.js', 'probe.js', 'sprite-index.js', 'danmaku.js', 'transcript-pass.js'];
 
 if (!process.argv[2]) throw Error('Usage: node scripts/vendor-storyboard.mjs <upstream-checkout>');

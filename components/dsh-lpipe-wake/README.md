@@ -4,7 +4,7 @@
 
 ## 中文
 
-唤醒管线可以在 LP 主对话空闲时开启一轮新对话。**自然唤醒**等主对话空闲一段时间，**主动唤醒**等某个计划到点。两项默认开启，可以分开设置。
+唤醒管线可以在 LP 主对话空闲时开启一轮新对话。唤醒本身不会发消息。需要联系某人时，模型醒来后还要另行发送。**自然唤醒**等主对话空闲一段时间，**主动唤醒**等某个计划到点。两项默认开启，可以分开设置。
 
 ### 开启和安排唤醒
 
@@ -22,7 +22,7 @@ DSH 运行、主对话能够恢复且处于空闲状态时，管线才能唤醒�
 
 ## English
 
-Wake Pipeline can start a new turn when your LP main conversation is idle. **自然唤醒** (natural wake) waits for a period of inactivity. **主动唤醒** (planned wake) waits until a plan is due. Both are on by default and can be configured separately.
+Wake Pipeline can start a new turn when your LP main conversation is idle. A wake never sends a message on its own. To contact someone, the model must send the message after waking. **自然唤醒** (natural wake) waits for a period of inactivity. **主动唤醒** (planned wake) waits until a plan is due. Both are on by default and can be configured separately.
 
 ### Turn on wake and make a plan
 

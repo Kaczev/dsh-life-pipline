@@ -26,6 +26,8 @@ test('chat skill registers English content with the calling context disposer', (
   assert.equal(actual, dispose);
   assert.equal(definition.name, 'lpipe-chat-media');
   assert.equal(definition.provider, 'dsh-lpipe-chat');
+  assert.match(definition.description, /when asked to choose or troubleshoot kaomoji or Unicode emoji/);
+  assert.doesNotMatch(definition.description, /casual chat replies/);
   assert.match(definition.content, /^\n?# Kaomoji and Unicode emoji/);
   assert.match(definition.content, /chat_send.text/);
   assert.match(definition.content, /🫂/);

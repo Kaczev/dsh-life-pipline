@@ -34,23 +34,23 @@ export function createChatTools({ getConfig, update, channels, store, getAttachm
   return [
     {
       name: 'chat_send',
-      description: 'Send text, images or files over WeChat or QQ; combinations report partial results without retrying delivered parts. Use when answering an injected IM batch; silence is valid. Do not repeat the sent words in the Harness reply.',
+      description: 'Send text, media or both. Select each target from its notice or chat_history. No default recipient. WeChat is private only. Supply either path or attachmentId per item. Do not blindly retry partial or uncertain sends.',
       parameters: {
         type: 'object',
         additionalProperties: false,
         properties: {
-          channel: { type: 'string', enum: ['weixin', 'qq'], description: 'Which channel to send on.' },
-          text: { type: 'string', description: 'Message body, plain text.' },
+          channel: { type: 'string', enum: ['weixin', 'qq'], description: 'Delivery channel.' },
+          text: { type: 'string', description: 'Plain text, including emoji and kaomoji.' },
           media: { type: 'array', maxItems: 8, items: { type: 'object', additionalProperties: false,
             properties: {
-              kind: { type: 'string', enum: ['image', 'file', 'sticker'], description: 'image/file supported; sticker is rejected rather than silently downgraded. GIF image bytes are sent unchanged; platform animation is unverified.' },
-              path: { type: 'string', description: 'Local file path. Supply this or attachmentId.' },
-              attachmentId: { type: 'string', description: 'Received file attachment ID; explicitly downloads it before sending.' },
+              kind: { type: 'string', enum: ['image', 'file'], description: 'Delivery format. GIF bytes are unchanged; playback is unverified.' },
+              path: { type: 'string', description: 'Local file path.' },
+              attachmentId: { type: 'string', description: 'Received attachment ID to download before sending.' },
             }, required: ['kind'] } },
-          scope: { type: 'string', enum: ['c2c', 'group'], description: 'QQ only: private chat (default) or group.' },
-          targetId: { type: 'string', minLength: 1, description: 'Required full recipient ID from a notice or chat_history: WeChat user ID or QQ user/group OpenID. No default recipient.' },
-          msgId: { type: 'string', description: 'QQ only: select a known inbound message to reply to. Omit to use the latest eligible message for this target; expired or exhausted routes use proactive delivery.' },
-          completed: { type: 'boolean', description: 'Set true when this message is the whole answer for this turn: the turn ends here and nothing more is said in the Harness UI. Leave it out when you still have work to do after sending.' },
+          scope: { type: 'string', enum: ['c2c', 'group'], description: 'QQ destination. Default: private chat.' },
+          targetId: { type: 'string', minLength: 1, description: 'Full WeChat iLink user ID or QQ user/group OpenID, not a public handle or number.' },
+          msgId: { type: 'string', description: 'QQ reply ID. Defaults to the latest eligible message for this target. QQ may fall back to proactive delivery.' },
+          completed: { type: 'boolean', description: 'Ends the turn on success. Only for the final chat-notice reply with no running or promised work left.' },
         },
         required: ['channel', 'targetId'],
       },
@@ -140,13 +140,13 @@ export function createChatTools({ getConfig, update, channels, store, getAttachm
     },
     {
       name: 'chat_download',
-      description: 'Inspect an archived file attachment or explicitly download it. Does not open, unpack or execute files.',
+      description: 'Inspect archived file metadata or download within the size limit. Neither opens, unpacks nor executes the file.',
       parameters: {
         type: 'object', additionalProperties: false,
         properties: {
           id: { type: 'string', description: 'Attachment ID from a notice or chat_history.' },
-          action: { type: 'string', enum: ['inspect', 'download'], description: 'Default inspect; download saves bytes subject to the configured size limit.' },
-          directory: { type: 'string', description: 'Optional destination directory; defaults to the current user’s .dsh/life-chat/downloads.' },
+          action: { type: 'string', enum: ['inspect', 'download'], description: 'File operation. Default: inspect.' },
+          directory: { type: 'string', description: 'Download directory. Default: ~/.dsh/life-chat/downloads.' },
         }, required: ['id'],
       },
       output: textOutput('附件信息。'),
@@ -154,17 +154,17 @@ export function createChatTools({ getConfig, update, channels, store, getAttachm
     },
     {
       name: 'chat_history',
-      description: 'Read archived WeChat/QQ messages and discover image IDs for pictures omitted from notices or needed from earlier messages.',
+      description: 'Read archived chats and locate image IDs. Use messageId to expand a message or forward. An image ID overrides other filters.',
       parameters: {
         type: 'object',
         additionalProperties: false,
         properties: {
-          channel: { type: 'string', enum: ['weixin', 'qq'], description: 'Optional channel filter.' },
-          keyword: { type: 'string', description: 'Optional case-insensitive substring filter.' },
-          messageId: { type: 'string', description: 'Open one archived message or forwarded record using its ID.' },
-          image: { type: 'string', description: 'View one picture using its image ID from history, including QQ forwarded image attachment IDs. Message IDs are not accepted. Other history filters are ignored.' },
-          cursor: { type: 'string', description: 'Continue a bounded page; retains the original filters.' },
-          limit: { type: 'number', description: 'Maximum rows per page, 1-200. Default 20; byte budget may return fewer.' },
+          channel: { type: 'string', enum: ['weixin', 'qq'], description: 'Channel filter.' },
+          keyword: { type: 'string', description: 'Case-insensitive substring.' },
+          messageId: { type: 'string', description: 'Archived message or forward ID.' },
+          image: { type: 'string', description: 'Image ID, including a forwarded QQ image attachment ID. Not a message ID.' },
+          cursor: { type: 'string', description: 'Continuation with the original filters.' },
+          limit: { type: 'number', description: 'Rows per page (1–200, default 20), subject to the byte limit.' },
         },
       },
       output: {
@@ -188,14 +188,14 @@ export function createChatTools({ getConfig, update, channels, store, getAttachm
     },
     {
       name: 'chat_login',
-      description: 'Scan-to-connect for the owned channels. action=begin returns a QR link; open or render it, then poll action=status until it reports connected. action=code submits the pairing code when WeChat asks for one. action=cancel aborts.',
+      description: 'Use begin for QR login. Show the link when available. Check status until connected or failed. Use code when WeChat asks, or cancel to stop.',
       parameters: {
         type: 'object',
         additionalProperties: false,
         properties: {
           channel: { type: 'string', enum: ['weixin', 'qq'] },
           action: { type: 'string', enum: ['begin', 'status', 'code', 'cancel'], description: 'Defaults to status.' },
-          code: { type: 'string', description: 'WeChat pairing code. Required for the code action.' },
+          code: { type: 'string', description: 'WeChat pairing code.' },
         },
         required: ['channel'],
       },
@@ -252,7 +252,7 @@ export function createChatTools({ getConfig, update, channels, store, getAttachm
     },
     {
       name: 'chat_status',
-      description: 'Show whether WeChat / QQ are connected, which session receives the batches, and how long the collection window is.',
+      description: 'Check connections, receiving session, batching and account conflicts.',
       parameters: { type: 'object', additionalProperties: false, properties: {} },
       output: textOutput(''),
       async execute() {

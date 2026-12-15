@@ -52,6 +52,45 @@ test('index keeps duplicate timestamps and maps sheets to attachment positions',
   assert.equal(cookieReads(),0);
 });
 
+test('index trims only a small surplus at the tail, preserving duplicate opening frames and avoiding fallback',async()=>{
+  for (const extra of [1,3,4]) {
+    const {site,requests}=setup(url=>{
+      if (url.pathname.endsWith('/pagelist')) return apiResponse(pages);
+      if (url.pathname.endsWith('/videoshot')) return apiResponse({
+        image:['//bimp.hdslb.com/sheet.jpg'], img_x_len:2, img_y_len:2,
+        index:[0,0,8,12,16,20,24,28].slice(0,4+extra),
+      });
+      return new Response(jpeg);
+    });
+    const result=await site.index({video});
+    if (extra===4) {
+      assert.equal(result.code,'INDEX_UNAVAILABLE');
+      assert.equal(result.images.length,0);
+    } else {
+      assert.deepEqual(result.parts[0]?.timestamps,[0,0,8,12]);
+      assert.equal(result.images.length,1);
+      assert.match(result.parts[0].warnings.join(' '),/截尾/);
+      assert.equal(requests.filter(r=>r.url.pathname.endsWith('/videoshot')).length,1);
+    }
+  }
+});
+
+test('trimmed timestamps count against the combined budget before downloading sheets',async()=>{
+  const {site,requests}=setup(url=>{
+    if (url.pathname.endsWith('/pagelist')) return apiResponse(pages);
+    if (url.pathname.endsWith('/videoshot')) return apiResponse({
+      image:['//bimp.hdslb.com/sheet.jpg'],img_x_len:100,img_y_len:100,
+      index:Array.from({length:10001},(_,i)=>i),
+    });
+    return new Response(jpeg);
+  });
+  const result=await site.index({video:bvid,part:'all'});
+  assert.equal(result.parts[0]?.timestamps.length,10000);
+  assert.equal(result.nextPart,2);
+  assert.equal(result.failures[0].code,'RESPONSE_LIMIT');
+  assert.equal(requests.filter(r=>r.url.hostname==='bimp.hdslb.com').length,1);
+});
+
 test('oversized all-part index returns completed parts and where to resume',async()=>{
   const manyPages=Array.from({length:17},(_,i)=>({cid:i+1,page:i+1,duration:80}));
   const {site, requests}=setup(url=>{

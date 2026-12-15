@@ -103,9 +103,9 @@ function manualLine(manual, lastCancelled, lastWokeAt) {
 }
 
 const fields = {
-  time: { type: 'string', minLength: 1, description: 'A positive delay, a local clock time, a local date and time, or an ISO 8601 timestamp with an offset. A delay without a unit is in minutes. A clock time means its next occurrence.' },
-  id: { type: 'string', minLength: 1, description: 'The ID of the planned wake to cancel.' },
-  reason: { type: 'string', description: 'Why the wake is scheduled.' },
+  time: { type: 'string', minLength: 1, description: 'Positive delay (bare numbers mean minutes), next local clock time, local date and time, or ISO 8601 with offset.' },
+  id: { type: 'string', minLength: 1, description: 'Plan to cancel.' },
+  reason: { type: 'string', description: 'Note for your future turn.' },
 };
 
 const actions = {
@@ -133,14 +133,14 @@ function withPlans(schedule, summary) {
 export function createWakeTools({ runner, now = () => Date.now() }) {
   return [{
     name: 'wake',
-    description: 'Use `check` to list planned wakes and see whether natural wakes are locked. Use `schedule` with `time` and an optional `reason` to add a planned wake and get its ID. Use `cancel` with `id` to cancel one planned wake. Use `lock` with `time` to pause natural wakes until then without affecting planned wakes. Use `unlock` to remove the lock.',
+    description: 'Use check for plans and natural wake status. Use schedule to add a plan and get its ID, or cancel to remove one. Verify the plan and switch in the result. Use lock to pause only natural wakes until time, or unlock to lift the pause.',
     parameters: {
       type: 'object',
       oneOf: Object.entries(actions).map(([action, { required, optional }]) => ({
         type: 'object',
         additionalProperties: false,
         properties: {
-          action: { type: 'string', const: action, description: 'The operation to perform.' },
+          action: { type: 'string', const: action },
           ...Object.fromEntries([...required, ...optional].map(field => [field, fields[field]])),
         },
         required: ['action', ...required],

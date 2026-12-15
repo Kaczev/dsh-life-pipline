@@ -17,6 +17,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { discoverYtdlp } from './ytdlp.js';
+import { assertFetchableUrlResolved } from './url.js';
 import { configuredPort, writeBrowserCookiesFile } from './browser-time.js';
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -31,10 +32,6 @@ const run = (bin, args, opts) => new Promise((resolve) => {
   }));
 });
 
-/**
- * @returns {Promise<{ok:true, segments:Array, lang:string, file:string}
- *   | {ok:false, reason:'no-ytdlp'|'needs-login'|'no-subs'|'failed', detail?:string}>}
- */
 /** 没显式给 cookies 时，从 ~/.dsh/video.json 里读（和端口配置同一个文件） */
 function configuredCookies(env = process.env) {
   const home = env.DSH_HOME || join(env.USERPROFILE || env.HOME || homedir(), '.dsh');
@@ -48,13 +45,40 @@ function configuredCookies(env = process.env) {
 /** 同一支视频只试一次：**成功和"确实没字幕"才记**，环境类失败会重试（见 `memoizable`） */
 const memo = new Map();
 
+/**
+ * @param {object} o
+ * @param {string} o.url
+ * @param {string|null} [o.cookies]
+ * @param {number} [o.timeoutMs]
+ * @param {string[]} [o.langs]
+ * @param {boolean} [o.refresh] **绕开 memo 重新取一次**（issue #99 追评：坏字幕绑在具体那条
+ *   `auth_key` URL 上，而 `player/v2` 每次都发新 URL —— 重试必须真的再跑一遍 yt-dlp，
+ *   否则拿回来的还是缓存里那个错的）
+ * @returns {Promise<{ok:true, segments:Array, lang:string, file:string}
+ *   | {ok:false, reason:'no-ytdlp'|'needs-login'|'no-subs'|'failed', detail?:string}>}
+ */
 export async function fetchRemoteSubtitles({
-  url, cookies = null, timeoutMs = 90_000, langs = LANGS,
+  url, cookies = null, timeoutMs = 90_000, langs = LANGS, refresh = false,
 } = {}) {
   if (!url) return { ok: false, reason: 'failed', detail: 'no url' };
+
+  /**
+   * **发请求之前先过守卫**（AploSec 2026-12-03 报告）。
+   *
+   * `fetchRemoteSubtitles` 是个导出的函数，调用方不一定是 `resolveInput` ——
+   * 以前它把 URL 原样丢给 yt-dlp，于是 `http://127.0.0.1:PORT/` 这种链接在这里
+   * 变成一次**盲 SSRF**，哪怕 `assertFetchableUrl` 明确会拒。守卫必须在**每个**
+   * 真正 spawn 的地方，不能只在编排层。
+   */
+  try {
+    await assertFetchableUrlResolved(url);
+  } catch (err) {
+    return { ok: false, reason: 'refused', detail: String(err?.message ?? err).slice(0, 300) };
+  }
+
   const jar = cookies ?? configuredCookies();
   const key = `${url}|${jar ? 'ck' : 'anon'}`;
-  if (memo.has(key)) return memo.get(key);
+  if (!refresh && memo.has(key)) return memo.get(key);
 
   let result = await fetchOnce({ url, cookies: jar, timeoutMs, langs });
 

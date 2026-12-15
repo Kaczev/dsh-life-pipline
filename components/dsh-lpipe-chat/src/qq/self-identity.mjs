@@ -53,7 +53,7 @@ export class QqSelfIdentity {
 }
 
 export function qqAccountGuidance(name) {
-  return name ? `Your QQ bot account is named ${JSON.stringify(name)}. In QQ group messages, mentions of this bot are displayed as @${name}.` : '';
+  return name ? `Your QQ bot: ${JSON.stringify(name)} (group mention: @${name}).` : '';
 }
 
 export function displaySelfMentions(text, identity) {

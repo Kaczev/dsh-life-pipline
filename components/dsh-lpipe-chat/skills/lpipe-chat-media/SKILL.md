@@ -1,6 +1,6 @@
 ---
 name: lpipe-chat-media
-description: Express tone with kaomoji and Unicode emoji in WeChat or QQ messages. Use when composing casual chat replies with dsh-lpipe-chat.
+description: Use when asked to choose or troubleshoot kaomoji or Unicode emoji in WeChat or QQ.
 ---
 
 # Kaomoji and Unicode emoji

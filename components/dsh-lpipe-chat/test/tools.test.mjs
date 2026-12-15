@@ -41,6 +41,22 @@ const tools = Object.fromEntries(
     .map((tool) => [tool.name, tool]),
 );
 
+test('chat_send advertises only supported media and keeps routing and conclusion rules at the call site', async () => {
+  const { description, parameters, execute } = tools.chat_send;
+  const { targetId, completed, media, text } = parameters.properties;
+  assert.deepEqual(parameters.required, ['channel', 'targetId']);
+  assert.match(description, /notice or chat_history\. No default recipient/);
+  assert.match(description, /either path or attachmentId per item/);
+  assert.match(description, /partial or uncertain sends/);
+  assert.match(targetId.description, /iLink user ID or QQ user\/group OpenID, not a public handle or number/);
+  assert.match(completed.description, /on success\. Only for the final chat-notice reply with no running or promised work left/);
+  assert.match(text.description, /emoji and kaomoji/);
+  assert.deepEqual(media.items.properties.kind.enum, ['image', 'file']);
+  const before = calls.length;
+  await assert.rejects(execute({ channel: 'qq', targetId: 'owner-qq', text: 'hi', media: [{ kind: 'sticker', path: 'old.gif' }] }), /原生表情/);
+  assert.equal(calls.length, before);
+});
+
 test('chat_send leaves the context token to the channel and archives the outbound row', async () => {
   store.appendMessage({
     channel: 'weixin', direction: 'in', conversationKind: 'dm', conversationId: OWNER,

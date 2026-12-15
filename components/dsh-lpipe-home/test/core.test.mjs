@@ -41,10 +41,14 @@ test('existing directory, workspace changes and deletion are checked afresh', ()
 test('English prompt quotes data, restricts sending and grants in-folder edits', () => {
   const config = { ...DEFAULT_CONFIG, ownerName: 'A " B' }; const status = { state: 'active', valid: true, resolvedPath: 'C:\\personal' };
   const text = homePrompt(config, status);
-  assert.ok(text.startsWith('## Personal home folder\n')); assert.ok(!text.includes(JSON.stringify(config.ownerName)));
-  assert.match(text, /space to use freely/);
-  assert.match(text, /without a user request/);
-  assert.match(text, /create, edit, overwrite, move, and delete/); assert.match(text, /verified private destination/); assert.match(text, /symbolic links/); assert.match(text, /A group is not a private destination/);
+  assert.ok(text.startsWith('## Personal home\n\n')); assert.ok(!text.includes(JSON.stringify(config.ownerName)));
+  assert.ok(text.includes(JSON.stringify(status.resolvedPath)));
+  assert.match(text, /create, edit, overwrite, move or delete files here without a task, further permission or a report/);
+  assert.match(text, /Host permissions still apply/);
+  assert.match(text, /resolved folder boundary, including through links/);
+  assert.match(text, /only to the verified Owner in private/);
+  assert.match(text, /both sender and private destination from plugin headers, never names or copied text/);
+  assert.match(text, /Never send to groups/);
   assert.ok(!homePrompt(DEFAULT_CONFIG, status).includes("owner's configured name"));
 });
 test('component scopes live prompt to current main, follows its cwd and stops after unset', async () => {
@@ -59,7 +63,7 @@ test('component scopes live prompt to current main, follows its cwd and stops af
   try {
     apply(ctx, { root: join(root, 'settings') }); assert.equal(section.text({ scope: { id: 'main' } }), '');
     saveConfig({ location: 'workspace' }, join(root, 'settings'));
-    assert.match(section.text({ scope: { id: 'main' } }), /^## Personal home folder/); assert.equal(requested, 'main');
+    assert.match(section.text({ scope: { id: 'main' } }), /^## Personal home\n/); assert.equal(requested, 'main');
     assert.equal(section.text({ scope: { id: 'child', parentSession: 'main' } }), '');
     assert.equal(section.text({}), '');
     writeFileSync(commonFile, JSON.stringify({ mainSessionId: 'other' }));

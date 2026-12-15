@@ -116,16 +116,72 @@ test('subtitles infer part, clamp the window and reject a mismatched full track'
   const result=await api.subtitles({video,from:10});
   assert.deepEqual([result.part,result.from,result.to,result.language],[2,10,90,'zh-CN']);
   assert.deepEqual(result.lines,[{from:12,to:13,text:'first'}]);
+  assert.match(result.warning,/稀疏/);
+  rows=Array.from({length:30},(_,i)=>({from:30*i,to:30*i+2,content:'line'}));
   assert.equal((await api.subtitles({video,part:1,from:10})).to,610);
   assert.deepEqual(selected,[22,11]);
   assert.equal((await api.subtitles({video,part:1,to:900})).to,900);
   await assert.rejects(api.subtitles({video,from:90}),/长于 0/);
-  rows=[...rows,{from:180,to:190,content:'another video'}];
+  rows=[{from:12,to:13,content:'first'},{from:180,to:190,content:'another video'}];
   const wrong=await api.subtitles({video,to:30});
   assert.equal(wrong.available,false);
   assert.equal(wrong.subtitleEnd,190);
+  assert.match(wrong.reason,/超过/);
   assert.equal(wrong.partDuration,90);
   assert.equal(wrong.lines,undefined);
+});
+
+test('sparse full tracks get one chance at a new URL, short coverage stays readable with a warning',async()=>{
+  const video='BV1xx411c7mD',urls=[];
+  let lookups=0;
+  const api=new BiliApi({gap:0,fetch:async url=>{
+    urls.push(url);
+    const count=url.endsWith('/fresh') ? 10 : 1;
+    return Response.json({body:Array.from({length:count},(_,i)=>({from:i*3,to:i*3+1,content:'line'}))});
+  }});
+  api.video=async()=>({bvid:video,parts:[{part:1,cid:11,duration:300}]});
+  api.wbi=async()=>({subtitle:{subtitles:[{lan:'zh-CN',subtitle_url:'//aisubtitle.hdslb.com/'+(++lookups===2?'fresh':'old')}]}});
+  const [,tool]=createTools({api});
+  const result=await tool.execute({video,action:'subtitles',from:0,to:2});
+  assert.equal(result.available,true);
+  assert.equal(result.lines.length,1);
+  assert.match(result.warning,/覆盖/);
+  assert.equal(lookups,2);
+  assert.deepEqual(urls,['https://aisubtitle.hdslb.com/old','https://aisubtitle.hdslb.com/fresh']);
+  const wrong=await tool.execute({video,action:'subtitles'});
+  assert.equal(wrong.code,'SUBTITLE_MISMATCH');
+  assert.match(wrong.reason,/稀疏/);
+  assert.doesNotMatch(wrong.reason,/超过/);
+  assert.equal(wrong.lines,undefined);
+  assert.equal(lookups,4);
+  assert.equal(urls.length,3);
+});
+
+test('caption refresh is limited to one lookup and keeps language, cancellation and CDN checks',async()=>{
+  const video='BV1xx411c7mD';
+  for (const mode of ['still-broken','other-language','offsite','cancel']) {
+    const controller=new AbortController();
+    let lookups=0,downloads=0;
+    const api=new BiliApi({gap:0});
+    api.video=async()=>({bvid:video,parts:[{part:1,cid:11,duration:300}]});
+    api.wbi=async()=>{
+      assert.ok(++lookups<=2);
+      const lan=lookups===2 && mode==='other-language' ? 'en' : 'zh-CN';
+      const host=lookups===2 && mode==='offsite' ? 'example.org' : 'aisubtitle.hdslb.com';
+      return {subtitle:{subtitles:[{lan,subtitle_url:`https://${host}/${lookups}`}]}};
+    };
+    api.fetch=async()=>{
+      downloads++;
+      if (mode==='cancel') controller.abort();
+      return Response.json({body:[{from:0,to:1,content:'line'}]});
+    };
+    const result=api.subtitles({video},controller.signal);
+    if (mode==='cancel') await assert.rejects(result,{name:'AbortError'});
+    else if (mode==='offsite') await assert.rejects(result,/域名/);
+    else assert.equal((await result).code,'SUBTITLE_MISMATCH');
+    assert.equal(lookups,mode==='cancel'?1:2);
+    assert.equal(downloads,mode==='still-broken'?2:1);
+  }
 });
 
 test('QR rendering receives cancellation and a poll does not race the encoder',async()=>{

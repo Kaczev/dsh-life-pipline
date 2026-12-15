@@ -197,6 +197,7 @@ function createPluginHarness() {
   const focusDir = join(dshHome, 'life-focus');
   let currentNow = 1_700_000_000_000;
   const preStepListeners = [];
+  let imageResolver;
   const createdListeners = [];
   const registeredTools = new Map();
   const registries = new Set();
@@ -228,6 +229,7 @@ function createPluginHarness() {
     } },
     on(event, fn, opts) {
       if (event === 'agent/pre-step') preStepListeners.push({ fn, opts });
+      if (event === 'lpipe-focus/image-resolver') imageResolver = fn;
       if (event === 'agent/created') createdListeners.push(fn);
       return () => {};
     },
@@ -316,6 +318,7 @@ function createPluginHarness() {
     setNow: (ms) => { currentNow = ms; },
     getNow: () => currentNow,
     preStepListeners,
+    imageResolver,
     registeredTools,
     sections,
     routes,
@@ -323,6 +326,21 @@ function createPluginHarness() {
     cleanup,
   };
 }
+
+test('optional image bridge uses the session catalog, ignores typed labels and rechecks scope', async t => {
+  const h = createPluginHarness();
+  t.after(h.cleanup);
+  const first = {attachmentId:'first'}, second = {attachmentId:'second'};
+  const agent = {session:{id:'main-session',readEvents:async () => [
+    {type:'user/message',data:{content:[{type:'text',text:'[I2]'},{type:'image',attachment:first}]}},
+    {type:'tool/result',data:{message:{content:[{type:'image',attachment:first},{type:'image',attachment:second}]}}},
+  ]}};
+  const resolve = h.imageResolver(agent);
+  assert.deepEqual(await resolve(['I2','I1','I2','I3']),[second,first,second,undefined]);
+  h.bindMain('other');
+  assert.equal(h.imageResolver(agent),undefined);
+  assert.equal(await resolve(['I1']),undefined);
+});
 
 function seedBaseLayer(session) {
   const sys = session.append('system/message', sysMsg(), { surfaceOp: 'append' });

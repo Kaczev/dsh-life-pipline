@@ -134,13 +134,15 @@ test('Host scopes prompts and tools to live top-level agents and applies scope c
   assert.match(wishPrompt.text({ scope: main }), /^## Wishes\n/);
   assert.match(settingPrompt.text({ scope: main }), /across unrelated conversations\. Save them only if they meet that test\./);
   const recollections = sections.get('dsh-lpipe-memory/recollections').text({ scope: main });
-  assert.match(recollections, /consult the matching scene before answering or asking the user to repeat those details/);
-  assert.match(recollections, /A passing mention does not require a lookup\. Read without selecting for a one-off lookup; select when continuing work on the topic\./);
-  assert.match(recollections, /Leave the active scene when the conversation moves away from it, even if there is no replacement/);
-  assert.match(recollections, /At the scene limit, consolidate or discard lower-value material/);
-  assert.match(settings.tool.description, /^Read the current settings from context\./);
-  assert.match(tools.get('memory_scene').tool.description, /read its entries without switching/);
-  assert.match(tools.get('memory_recollection').tool.parameters.properties.kind.description, /an idea the assistant had in that situation, not a fact about it/);
+  assert.match(recollections, /earlier details missing from context, use the catalog to consult the matching scene before answering or asking again/);
+  assert.match(recollections, /A passing mention needs no lookup/);
+  assert.match(recollections, /For a one-off lookup, read without switching; select for ongoing work/);
+  assert.match(recollections, /Leave when the topic changes, even without a replacement/);
+  assert.match(recollections, /At the scene limit, consolidate or discard less useful material/);
+  assert.match(settings.tool.description, /^Read settings in context\./);
+  assert.match(wishes.tool.description, /^Read with no arguments\..*Success returns the current list\./);
+  assert.match(tools.get('memory_scene').tool.description, /read without switching, or an empty scene alone to leave/);
+  assert.match(tools.get('memory_recollection').tool.parameters.properties.kind.description, /thought records your idea, not a fact\. Omit to keep the existing kind or default to recollection/);
   assert.deepEqual(state.sharedLists, { wishes: false, settings: true, recollections: false });
   for (const payload of [null, 'true', 1, { allSessions: true }, { kind: 'other', enabled: true },
     { kind: 'settings', enabled: 1 }, { kind: 'wishes' }, { kind: 'wishes', enabled: true, extra: 1 }]) {
@@ -275,7 +277,7 @@ test('Headroom updates every model schema and receipt while UI and normalized wr
       }
       assert.deepEqual(properties[key], {
         type: 'string',
-        description: `${key === 'description' ? 'Full catalog description of what the scene covers and when it is relevant.' : 'Full entry text.'} Limit: ${limits[i]} characters.`,
+        description: `${key === 'description' ? 'Scope and relevance' : 'Full entry'}, up to ${limits[i]} characters.`,
       }, tool.name);
     }
   };

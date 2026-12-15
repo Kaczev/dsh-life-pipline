@@ -16,7 +16,7 @@
 
 - 模型在 DSH 里生成的回复留在 DSH。要让手机收到消息，需要由模型通过聊天管线发送。接入后的消息会带进主对话，主对话空闲时，来信也可以启动一轮对话。
 - **只接收 Owner 的消息** 默认关闭。开启后，管线按平台识别出的 Owner 身份筛选来信。**Owner 名字** 只用于显示。模型只能主动给已验证的 Owner 私聊发消息，也可以在平台允许的范围内回复其他来信。
-- 支持收发文字、图片和文件，具体能力取决于平台。微信通路暂不支持向群聊发送消息或发送表情贴纸。旧消息中的附件可能过期。默认下载目录里的文件保留七天，自定义下载目录里的文件由你管理。
+- 支持收发文字、图片和文件，具体能力取决于平台。微信暂不支持向群聊发送消息。微信和 QQ 都可以直接发送颜文字和 Unicode 表情，暂不支持发送原生贴纸。旧消息中的附件可能过期。默认下载目录里的文件保留七天，自定义下载目录里的文件由你管理。
 
 聊天管线以 AGPL-3.0-or-later 发布。微信与 QQ 接入基于 dsh-im，保留其 MIT 许可及署名。[第三方来源](https://github.com/Kaczev/dsh-life-pipline/blob/main/components/dsh-lpipe-chat/THIRD_PARTY/MANIFEST.md)
 
@@ -34,6 +34,6 @@ Chat Pipeline connects WeChat or QQ to your Life Pipeline main conversation. You
 
 - Replies generated in DSH stay in DSH. For a message to reach your phone, the model has to send it through Chat Pipeline. Incoming messages are added to the main conversation and can start a turn when it is idle.
 - **只接收 Owner 的消息** (receive only Owner messages) is off by default. Turn it on to filter messages by the Owner identity verified by the platform. **Owner 名字** is a display name. The model can initiate messages only in a verified Owner's private chat. It can respond to other incoming messages where the platform permits it.
-- The pipeline handles text, images, and files, subject to platform limits. Sending to WeChat groups and sending stickers are currently unavailable. Attachments in older messages can expire. Files in the default download folder are kept for seven days. You manage files in any custom download folder.
+- The pipeline handles text, images, and files, subject to platform limits. WeChat group delivery is unavailable. Both channels accept kaomoji and Unicode emoji as text. Neither supports sending native stickers. Attachments in older messages can expire. Files in the default download folder are kept for seven days. You manage files in any custom download folder.
 
 Chat Pipeline is licensed under AGPL-3.0-or-later. The WeChat and QQ integrations build on dsh-im and retain its MIT license and attribution. [Third-party sources](https://github.com/Kaczev/dsh-life-pipline/blob/main/components/dsh-lpipe-chat/THIRD_PARTY/MANIFEST.md)

@@ -297,18 +297,37 @@ export class BiliApi {
     const duration = mediaDuration ?? selected.duration;
     const window = videoWindow({from,to}, duration, 600);
     const result = {bvid:v.bvid, part:page, source:'site', from:window.from, to:window.to};
-    const data = await this.wbi('/x/player/wbi/v2',{bvid:v.bvid,cid:selected.cid},signal);
-    const tracks = Array.isArray(data?.subtitle?.subtitles) ? data.subtitle.subtitles : [];
+    const listTracks = async()=>{
+      signal?.throwIfAborted();
+      const data = await this.wbi('/x/player/wbi/v2',{bvid:v.bvid,cid:selected.cid},signal);
+      return Array.isArray(data?.subtitle?.subtitles) ? data.subtitle.subtitles : [];
+    };
+    const trackUrl = track=>{
+      const address = typeof track?.subtitle_url === 'string' ? track.subtitle_url : '';
+      try { return new URL(address.startsWith('//') ? 'https:'+address : address); }
+      catch { return null; }
+    };
+    const readTrack = async url=>{
+      const body = await this.publicResponse(url,{json:true,signal});
+      const rows = Array.isArray(body?.body) ? body.body : [];
+      return {rows,verdict:siteSubtitlesBelong(rows,duration)};
+    };
+    const tracks = await listTracks();
     if (!tracks.length) return {...result, available:false, code:'NO_SUBTITLES', reason:'没有可读取的站点字幕'};
     const track = tracks.find(t=>t?.lan==='zh-CN') ?? tracks.find(t=>String(t?.lan).startsWith('zh')) ?? tracks[0];
-    const address = typeof track?.subtitle_url === 'string' ? track.subtitle_url : '';
-    let url;
-    try { url = new URL(address.startsWith('//') ? 'https:'+address : address); }
-    catch { return {...result, available:false, code:'UPSTREAM_RESPONSE', reason:'站点字幕地址无效'}; }
-    const body = await this.publicResponse(url,{json:true,signal});
-    const rows = Array.isArray(body?.body) ? body.body : [];
-    const verdict = siteSubtitlesBelong(rows, duration);
-    if (!verdict.ok) return {...result, available:false, code:'SUBTITLE_MISMATCH', reason:'字幕轨时长明显超过本分 P，可能属于其他视频', subtitleEnd:verdict.lastTo, partDuration:duration};
+    const url = trackUrl(track);
+    if (!url) return {...result, available:false, code:'UPSTREAM_RESPONSE', reason:'站点字幕地址无效'};
+    let {rows,verdict} = await readTrack(url);
+    if (!verdict.ok) {
+      // Refresh once, only for a different URL in the selected language.
+      const refreshed = await listTracks();
+      const next = refreshed.filter(t=>t?.lan===track.lan).map(trackUrl).find(u=>u && u.href!==url.href);
+      if (next) ({rows,verdict} = await readTrack(next));
+    }
+    if (!verdict.ok) {
+      const reason = verdict.reasons.includes('overrun') ? '字幕轨时长明显超过本分 P，可能属于其他视频' : '本分 P 的字幕极度稀疏，无法可靠使用';
+      return {...result, available:false, code:'SUBTITLE_MISMATCH', reason, subtitleEnd:verdict.lastTo, partDuration:duration};
+    }
     if (!rows.length) return {...result, available:false, code:'NO_SUBTITLES', reason:'站点字幕轨为空'};
     const matches = rows.filter(r=>Number.isFinite(r?.from) && Number.isFinite(r?.to)
       && r.from >= 0 && r.to > r.from && r.to > window.from && r.from < window.to)
@@ -329,7 +348,9 @@ export class BiliApi {
       count = Math.max(2,Math.min(count-1,Math.floor(count*textBudget/size)));
     }
     const truncated = sample.length < lines.length || matches.some((r,i)=>cleanText(r.content,501).length > lines[i].text.length);
+    const warnings = verdict.soft.map(code=>code==='short-coverage' ? '覆盖时间短' : '内容稀疏');
     return {...result, available:true, language:cleanText(track.lan,50), lines:sample, truncated,
+      ...(warnings.length?{warning:`站点字幕${warnings.join('、')}，可能不完整。`}:{}),
       ...(truncated?{matchedLines:lines.length, note:'字幕按文本预算节选，时间范围保持不变。'}:{})};
   }
   async comments({video,page,root}={},signal) {
