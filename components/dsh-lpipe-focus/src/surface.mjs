@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { FOCUS_SOURCE_KIND, buildFocusLayerMessage, buildPressureMessage, buildTodoMessage, createFocusUserMessage } from './render.mjs';
-import { imageLegend, referenceMessage } from './images.mjs';
+import { referenceMessage } from './images.mjs';
 import { estimateBudget, evaluatePressure, measurePressure } from './pressure.mjs';
 import { FOCUS_TOOL_NAME, collectFocusHistory, readSessionEvents } from './tools.mjs';
 
@@ -74,7 +74,7 @@ export function inspectLayers(session, events = readSessionEvents(session)) {
   // The tag alone cannot establish a boundary: its fields and earlier references must agree with the log.
   let history;
   const lastLayerIdx = surfaceEvents.findLastIndex(ev => layerOf(ev) === 'equivalence'
-    && (history ??= collectFocusHistory(events)).sources.has(ev.seq));
+    && (history ??= collectFocusHistory(events, Infinity, session)).sources.has(ev.seq));
   return { nodes, surfaceEvents, history, lastLayerIdx, ...inspectSurface(surfaceEvents) };
 }
 export function isSurfaceSpanBalanced(events, start, end) {
@@ -170,7 +170,7 @@ export function foldPendingEquivalences(session, { now = Date.now(), turn = 0, s
     const calls = toolCalls(evs[i]);
     if (calls.length !== 1 || calls[0].name !== FOCUS_TOOL_NAME || !cuts[i] || !cuts[i + 2]) continue;
     if (evs[i + 1]?.type !== 'tool/result' || resultId(evs[i + 1]) !== calls[0].id) continue;
-    history ??= collectFocusHistory(events);
+    history ??= collectFocusHistory(events, Infinity, session);
     const checkpoint = history.checkpoints.get(nodes[i]);
     if (checkpoint) matches.push({ i, ...checkpoint });
   }
@@ -182,7 +182,7 @@ export function foldPendingEquivalences(session, { now = Date.now(), turn = 0, s
       const hint = start + Number(todo);
       const hasHint = layerOf(evs[hint]) === 'objective' && sourceOf(evs[hint]).origin === 'model';
       if (hasHint || todo) {
-        const prior = todo ? buildTodoMessage(collectFocusHistory(events, nodes[start] + 1).currentTodos, now)
+        const prior = todo ? buildTodoMessage(collectFocusHistory(events, nodes[start] + 1, session).currentTodos, now)
           : buildFocusLayerMessage(history.sources.get(nodes[lastLayerIdx]), now);
         if (prior) session.append([replacement(nodes, todo ? start : lastLayerIdx, hasHint ? hint : start, prior)]);
       }
@@ -263,18 +263,13 @@ export function createPreStepHandler({ loadConfig, allowed, services = () => ({}
     try { compactEquivalencesIfNeeded(session, config, { ...services(), incomingMessages: messages, now: time, onDiagnostic }); } catch (error) { report('compact-error', error); }
     const decision = await next();
     if (!decision || decision.kind === 'reject' || signal?.aborted) return decision;
-    const additions = [];
     const events = readSessionEvents(session);
     const { surfaceEvents: evs, lastLayerIdx } = inspectLayers(session, events);
     const incoming = decision.messages ?? [];
     try {
-      const legend = imageLegend(session, evs, incoming, events);
-      if (legend) additions.push(legend);
-    } catch (error) { report('image-id-error', error); }
-    try {
       const state = evaluatePressure({ ...services(), session, incoming, evs, lastLayerIdx, config, onDiagnostic });
-      if (state) additions.push(buildPressureMessage(state));
+      if (state) return { ...decision, messages: [...incoming, buildPressureMessage(state)] };
     } catch (error) { report('nudge-error', error); }
-    return additions.length ? { ...decision, messages: [...incoming, ...additions] } : decision;
+    return decision;
   };
 }

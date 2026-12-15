@@ -7,7 +7,6 @@ import { createFocusRpcHandler, registerFocusRpc } from './rpc.mjs';
 import { FOCUS_PROMPT_ORDER, FOCUS_PROMPT_SECTION_NAME, FOCUS_SYSTEM_PROMPT } from './prompt.mjs';
 import { createFocusEquateTool, FOCUS_TOOL_NAME } from './tools.mjs';
 import { createPreStepHandler, preflightFold } from './surface.mjs';
-import { ImageCatalog } from './images.mjs';
 
 export const name = 'dsh-lpipe-focus';
 
@@ -86,21 +85,7 @@ export function apply(ctx, options = {}, internals = {}) {
     onDiagnostic: writeDiagnostic,
   });
 
-  if (typeof ctx.on === 'function') {
-    ctx.on('agent/pre-step', preStep, { prepend: true });
-    // Optional Cordis bridge. Resolve a whole batch against the same durable
-    // order used by the legend, even after a fold hides the original messages.
-    ctx.on('lpipe-focus/image-resolver', agent => {
-      if (!allowed(agent)) return;
-      return async ids => {
-        const events = await agent.session.readEvents();
-        if (!allowed(agent)) return;
-        const catalog = new ImageCatalog();
-        for (const event of events) catalog.observe(event);
-        return ids.map(id => catalog.byId.get(id));
-      };
-    });
-  }
+  ctx.on?.('agent/pre-step', preStep, { prepend: true });
 
   ctx.inject(['tools', 'agents'], (toolsCtx) => {
     const tool = createFocusEquateTool({ onDiagnostic: writeDiagnostic, services, preflight: preflightFold });

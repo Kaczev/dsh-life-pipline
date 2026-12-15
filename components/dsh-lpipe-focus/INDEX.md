@@ -2,11 +2,11 @@
 
 聚焦管线只依赖生命核心。长上下文中，等效层保留历史依据和未兑现的请求，不安排下一步。默认作用于 LP 主会话及其子智能体；范围和整理阈值可在「Lpipe 设置」中调整。
 
-- [src/index.js](src/index.js)：宿主装配、会话门禁、工具和系统提示注册、`agent/pre-step`、可选的 `lpipe-focus/image-resolver` 图片编号解析与诊断写入。
+- [src/index.js](src/index.js)：宿主装配、会话门禁、工具和系统提示注册、`agent/pre-step` 与诊断写入。
 - [src/config.mjs](src/config.mjs)：两个作用域开关、闲置时间与两组压力阈值，旧配置兼容和原子保存。
 - [src/rpc.mjs](src/rpc.mjs)：`focus.config` 与 `focus.config.save` 接口；有效保存后即时刷新 Agent 工具范围。
 - [src/tools.mjs](src/tools.mjs)：`focus_equate` 四字段契约、覆盖校验和新旧回执重放。
-- [src/images.mjs](src/images.mjs)：从会话事件确定图片编号，验证宿主附件并生成当前参考集。
+- [src/images.mjs](src/images.mjs)：从会话历史解析附件 ID、唯一哈希前缀和已有旧编号，验证附件并生成当前参考集。
 - [src/pressure.mjs](src/pressure.mjs)：按模型预算和在场图片合并提醒，含 [压力回归](test/pressure.test.mjs)。
 - [src/render.mjs](src/render.mjs)：历史正文、未兑现请求和两种阈值提醒。
 - [README.md](README.md) 是中英使用指南，介绍长对话中的聚焦行为、生效范围和面板设置。

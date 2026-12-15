@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import { FOCUS_SOURCE_KIND } from './render.mjs';
-import { IMAGE_ID, ImageCatalog, verifySelection } from './images.mjs';
+import { isImageId, ImageCatalog, ImageReferenceError, verifySelection } from './images.mjs';
 
 export const FOCUS_TOOL_NAME = 'focus_equate';
 
@@ -115,8 +115,7 @@ export function validateFocusEquateArgs(args, knownKeys = new Set()) {
   const key = `f${index}`;
   const layer = { key, context: nonblank(args.context, 'context'), supersedes: references(args.supersedes === undefined ? [] : args.supersedes, knownKeys, key) };
   if (Object.hasOwn(args, 'images')) {
-    const valid = new RegExp(IMAGE_ID);
-    if (!Array.isArray(args.images) || args.images.some(id => typeof id !== 'string' || !valid.test(id))) {
+    if (!Array.isArray(args.images) || !args.images.every(isImageId)) {
       throw new FocusToolArgsError('images must be an array of image IDs');
     }
     if (new Set(args.images).size !== args.images.length) throw new FocusToolArgsError('duplicate image ID');
@@ -185,7 +184,7 @@ function normalizeSeedTodos(source) {
 
 // The durable log, not the current surface, reserves a key. A successful receipt
 // can precede its folded layer on restore. Never derive identity from message text.
-export function collectFocusHistory(events, beforeSeq = Infinity) {
+export function collectFocusHistory(events, beforeSeq = Infinity, session) {
   const layersByKey = new Map();
   const checkpoints = new Map();
   const sources = new Map();
@@ -195,7 +194,7 @@ export function collectFocusHistory(events, beforeSeq = Infinity) {
   let pending = null;
   for (const ev of events) {
     if (ev.seq >= beforeSeq) break;
-    const observed = catalog.observe(ev);
+    const observed = catalog.observe(ev, session);
     const data = ev.data;
     switch (ev.type) {
       case 'assistant/message': {
@@ -225,13 +224,15 @@ export function collectFocusHistory(events, beforeSeq = Infinity) {
           const layer = decodeLayer(args, layersByKey, currentTodos);
           if (match.traced && match.raw != null && match.trace !== match.raw
             && !isDeepStrictEqual(layer, decodeLayer(decode(match.trace), layersByKey, currentTodos))) break;
-          if (layer.images?.some(id => !catalog.byId.has(id))) break;
+          // Resolve legacy receipts at their original log position, before later collisions.
+          if (layer.images) layer.images = catalog.selection(layer.images);
+          if (data.meta?.imageIds !== undefined && !isDeepStrictEqual(data.meta.imageIds, layer.images)) break;
           currentImages = layer.images ?? currentImages;
           currentTodos = Object.hasOwn(layer, 'todos') ? layer.todos : currentTodos;
           checkpoints.set(match.seq, { layer, args, currentTodos, currentImages });
           layersByKey.set(layer.key, layer);
         } catch (error) {
-          if (!(error instanceof FocusToolArgsError || error instanceof SyntaxError)) throw error;
+          if (!(error instanceof FocusToolArgsError || error instanceof SyntaxError || error instanceof ImageReferenceError)) throw error;
         }
         break;
       }
@@ -240,7 +241,7 @@ export function collectFocusHistory(events, beforeSeq = Infinity) {
         const source = data?.source;
         // A seed may contain only materialized messages. Structured entries are authoritative.
         if (!checkpoints.size && source?.kind === FOCUS_SOURCE_KIND && source.layer === 'references'
-          && observed.length && isDeepStrictEqual(source.images, observed)) {
+          && observed.length && catalog.matchesSeed(source.images, observed)) {
           currentImages = observed;
           currentTodos = normalizeSeedTodos(source) ?? currentTodos;
         }
@@ -280,8 +281,8 @@ export function createFocusEquateTool({ onDiagnostic = () => {}, services = () =
       properties: {
         context: { type: 'string', pattern: '\\S',
           description: 'The facts, reasoning, constraints, and outcomes needed to continue without the replaced conversation.' },
-        images: { type: 'array', uniqueItems: true, items: { type: 'string', pattern: IMAGE_ID },
-          description: 'Image IDs to keep visible. Omit to retain the current selection; pass [] to clear it.' },
+        images: { type: 'array', uniqueItems: true, items: { type: 'string' },
+          description: 'Images to keep visible by attachment ID or unique SHA-256 prefix (8+ hex digits). Omit to keep the selection. Pass [] to clear it.' },
         outstanding: { type: 'array', items: { type: 'string', pattern: '\\S' },
           description: 'Unfulfilled user requests and commitments. Omit to retain the current list; pass [] to clear it.' },
         supersedes: { type: 'array',
@@ -294,9 +295,10 @@ export function createFocusEquateTool({ onDiagnostic = () => {}, services = () =
         type: 'object',
         additionalProperties: false,
         required: ['summary', 'key'],
-        properties: { summary: { type: 'string' }, key: { type: 'string' } },
+        properties: { summary: { type: 'string' }, key: { type: 'string' }, imageIds: { type: 'array', items: { type: 'string' } } },
       },
       render: (_args, value) => [{ type: 'text', text: value.summary }],
+      presentationMeta: (_args, value) => value.imageIds ? { imageIds: value.imageIds } : {},
     },
     async execute(args, exec) {
       const session = exec?.agent?.session;
@@ -313,10 +315,11 @@ export function createFocusEquateTool({ onDiagnostic = () => {}, services = () =
           `${FOCUS_TOOL_NAME} must be called alone; wait for all sibling tool results to finish first`,
         );
       }
-      const history = collectFocusHistory(events);
+      const history = collectFocusHistory(events, Infinity, session);
       const layer = validateFocusEquateArgs(args, history.keys);
       const runtime = services();
       try {
+        if (layer.images) layer.images = history.catalog.selection(layer.images);
         const ids = layer.images ?? history.currentImages;
         await verifySelection(ids, history.catalog, runtime.attachments, exec?.signal);
         if (session?.surface) preflight?.(session, layer, history, runtime);
@@ -325,7 +328,7 @@ export function createFocusEquateTool({ onDiagnostic = () => {}, services = () =
         throw new FocusToolArgsError(error.message);
       }
       const { key } = layer;
-      return { key, summary: `Recorded equivalence layer [${key}].` };
+      return { key, summary: `Recorded equivalence layer [${key}].`, ...(layer.images && { imageIds: layer.images }) };
     },
   };
 }

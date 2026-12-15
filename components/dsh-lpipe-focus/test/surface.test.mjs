@@ -10,7 +10,7 @@ import { apply } from '../src/index.js';
 import { DEFAULT_CONFIG, saveConfig } from '../src/config.mjs';
 import { FOCUS_SOURCE_KIND } from '../src/render.mjs';
 import { charsOfMessage } from '../src/surface.mjs';
-import { FOCUS_TOOL_NAME, FocusToolArgsError, validateFocusEquateArgs } from '../src/tools.mjs';
+import { FOCUS_TOOL_NAME, FocusToolArgsError, collectFocusHistory, validateFocusEquateArgs } from '../src/tools.mjs';
 import { FakeAgentToolRegistry } from '../../../test/support/agent-tool-registry.mjs';
 
 const SURFACE_TYPES = new Set([
@@ -197,7 +197,6 @@ function createPluginHarness() {
   const focusDir = join(dshHome, 'life-focus');
   let currentNow = 1_700_000_000_000;
   const preStepListeners = [];
-  let imageResolver;
   const createdListeners = [];
   const registeredTools = new Map();
   const registries = new Set();
@@ -218,7 +217,7 @@ function createPluginHarness() {
         return { nodes, totalTokens: nodes.reduce((sum, node) => sum + node.tokens, 0) };
       },
     },
-    attachments: { async readImage(ref) { if (ref.attachmentId === 'missing') throw new Error('gone'); } },
+    attachments: { async readImage(ref) { if (ref.attachmentId === hash('0')) throw new Error('gone'); } },
   };
   const ctx = {
     get: key => services[key],
@@ -229,7 +228,7 @@ function createPluginHarness() {
     } },
     on(event, fn, opts) {
       if (event === 'agent/pre-step') preStepListeners.push({ fn, opts });
-      if (event === 'lpipe-focus/image-resolver') imageResolver = fn;
+      assert.notEqual(event, 'lpipe-focus/image-resolver');
       if (event === 'agent/created') createdListeners.push(fn);
       return () => {};
     },
@@ -318,7 +317,6 @@ function createPluginHarness() {
     setNow: (ms) => { currentNow = ms; },
     getNow: () => currentNow,
     preStepListeners,
-    imageResolver,
     registeredTools,
     sections,
     routes,
@@ -326,21 +324,6 @@ function createPluginHarness() {
     cleanup,
   };
 }
-
-test('optional image bridge uses the session catalog, ignores typed labels and rechecks scope', async t => {
-  const h = createPluginHarness();
-  t.after(h.cleanup);
-  const first = {attachmentId:'first'}, second = {attachmentId:'second'};
-  const agent = {session:{id:'main-session',readEvents:async () => [
-    {type:'user/message',data:{content:[{type:'text',text:'[I2]'},{type:'image',attachment:first}]}},
-    {type:'tool/result',data:{message:{content:[{type:'image',attachment:first},{type:'image',attachment:second}]}}},
-  ]}};
-  const resolve = h.imageResolver(agent);
-  assert.deepEqual(await resolve(['I2','I1','I2','I3']),[second,first,second,undefined]);
-  h.bindMain('other');
-  assert.equal(h.imageResolver(agent),undefined);
-  assert.equal(await resolve(['I1']),undefined);
-});
 
 function seedBaseLayer(session) {
   const sys = session.append('system/message', sysMsg(), { surfaceOp: 'append' });
@@ -1210,10 +1193,11 @@ test('idle, pressure and host compaction leave unconverted snapshots and legacy 
   }
 });
 
-const photo = attachmentId => ({ type: 'image', attachment: { attachmentId, name: 'same.png', mediaType: 'image/png', width: 32, height: 32, bytes: 123 } });
+const hash = key => `sha256:${key.padEnd(64, key.at(-1))}`;
+const photo = key => ({ type: 'image', attachment: { attachmentId: hash(key), name: 'same.png', mediaType: 'image/png', width: 32, height: 32, bytes: 123 } });
 const withPhotos = (msg, ...keys) => ({ ...msg, content: [...msg.content, ...keys.map(photo)] });
 
-test('legend covers old, incoming, chat and tool images in order, without rewriting their owners', async t => {
+test('chat, tool and incoming images still trigger pressure without issuing labels', async t => {
   const { session, check, h } = fixture(t, { nudgeImages: 3, pressureImages: 5 });
   seedBaseLayer(session);
   const chat = withPhotos(userMsg('chat', { kind: 'dsh-lpipe-chat' }), 'a');
@@ -1224,9 +1208,9 @@ test('legend covers old, incoming, chat and tool images in order, without rewrit
   appendSurface(session, 'tool/result', result);
   const incoming = withPhotos(userMsg('compare'), 'c', 'd');
   const decision = await check([incoming]);
-  const [original, legend, reminder] = decision.messages;
+  assert.equal(decision.messages.length, 2);
+  const [original, reminder] = decision.messages;
   assert.equal(original, incoming);
-  assert.match(legend.content[0].text, /I1 \| I2 I1 \| I3 I4/);
   assert.equal(reminder.source.reason, 'image');
   assert.equal(reminder.source.level, 'critical');
   assert.deepEqual((await check(decision.messages)).messages, decision.messages);
@@ -1234,8 +1218,62 @@ test('legend covers old, incoming, chat and tool images in order, without rewrit
   assert.deepEqual((await check()).messages, []);
   const restored = replaySession(session);
   assert.deepEqual((await h.runPreStep({ session: restored })).messages, []);
-  const more = withPhotos(userMsg('again'), 'a', 'e');
-  assert.match((await h.runPreStep({ session: restored }, [more])).messages[1].content[0].text, /I1 I5/);
+  const { catalog } = collectFocusHistory(restored.snapshotEvents());
+  assert.deepEqual(catalog.selection(['BBBBBBBB', 'aaaaaaaa', 'sha256:cccccccc', hash('d')]), ['b','a','c','d'].map(hash));
+  assert.throws(() => catalog.resolve('I1'), /Unknown/);
+  assert.throws(() => catalog.selection(['aaaaaaaa', hash('a')]), /Duplicate/);
+});
+
+test('only historical notices or retained blocks bind old labels, even after restore', async t => {
+  const { session, check } = fixture(t);
+  seedBaseLayer(session);
+  const original = withPhotos(userMsg('draft'), 'a', 'b');
+  appendSurface(session, 'user/message', original);
+  appendSurface(session, 'user/message', userMsg('<system-reminder>Image IDs in message order: I9 (offloaded) I2</system-reminder>',
+    { kind: FOCUS_SOURCE_KIND, layer: 'image-ids', form: 'notice', messageIds: [original.id] }));
+  appendCheckpoint(session, 'old', { context: 'retain I2', images: ['I2'] });
+  await check();
+  const restored = replaySession(session);
+  appendSurface(restored, 'user/message', withPhotos(userMsg('<system-reminder>Image IDs in message order: I3</system-reminder>'), 'c'));
+  const { catalog, currentImages } = collectFocusHistory(restored.snapshotEvents());
+  assert.deepEqual(currentImages, [hash('b')]);
+  assert.deepEqual(catalog.selection(['I9', 'I2']), [hash('a'), hash('b')]);
+  assert.throws(() => catalog.resolve('I3'), /Unknown/);
+  const seed = withPhotos(userMsg('[I77]', { kind: FOCUS_SOURCE_KIND, layer: 'references', images: ['I77'] }), 'c');
+  const detached = collectFocusHistory([{ type: 'user/message', data: seed, seq: 0 }]);
+  assert.deepEqual(detached.currentImages, [hash('c')]);
+  assert.equal(detached.catalog.resolve('I77'), hash('c'));
+});
+
+test('text-only task results require owned receipts with matching image metadata', () => {
+  const summary = { task_id: 'task', status: 'completed', images: ['aaaaaaaa'] };
+  const meta = { ...summary, images: [photo('a').attachment] };
+  const call = { type: 'tool/call', seq: 0, data: { name: 'imagen_generate', callId: 'gen', turn: 1, step: 1 } };
+  const result = { type: 'tool/result', seq: 1, sourceEventSeqs: [0], data: { ...toolResultMsg(1, 1, 'gen', JSON.stringify(summary)), meta } };
+  const notice = { type: 'user/message', seq: 2, data: userMsg(JSON.stringify(summary), {
+    kind: 'imagen-task', form: 'notice', task_id: 'task', session_id: 's', images: meta.images }) };
+  const lookup = (events, inheritedEventCount = 0) => collectFocusHistory(events, Infinity, { id: 's', inheritedEventCount }).catalog.byId.get(hash('a'));
+  assert.deepEqual(lookup([call, result]), meta.images[0]);
+  assert.deepEqual(lookup([notice]), meta.images[0]);
+  assert.equal(lookup([call, result], 2), undefined);
+  assert.equal(lookup([result]), undefined);
+  assert.equal(lookup([call, { ...result, sourceEventSeqs: [4] }]), undefined);
+  notice.data.source.session_id = 'other';
+  assert.equal(lookup([notice]), undefined);
+  result.data.message.content[0].text = JSON.stringify({ ...summary, images: ['bbbbbbbb'] });
+  assert.equal(lookup([call, result]), undefined);
+});
+
+test('a later collision cannot change a saved selection and a new ambiguous call reports alternatives', async t => {
+  const { session, h, agent } = fixture(t);
+  seedBaseLayer(session);
+  appendSurface(session, 'user/message', withPhotos(userMsg('initial'), 'deadbeefa'));
+  appendCheckpoint(session, 'first', { context: 'original', images: ['deadbeef'] });
+  appendSurface(session, 'user/message', withPhotos(userMsg('later'), 'deadbeefb'));
+  assert.deepEqual(collectFocusHistory(session.snapshotEvents()).currentImages, [hash('deadbeefa')]);
+  const tool = h.registeredTools.get(FOCUS_TOOL_NAME).tool;
+  await assert.rejects(tool.execute({ context: 'ambiguous', images: ['deadbeef'] }, { agent }), /deadbeefa, deadbeefb/);
+  assert.deepEqual(collectFocusHistory(session.snapshotEvents()).currentImages, [hash('deadbeefa')]);
 });
 
 test('a real tool receipt retains only selected blocks across replay, protected prompt updates, cleanup and clear', async t => {
@@ -1251,7 +1289,10 @@ test('a real tool receipt retains only selected blocks across replay, protected 
     const step = s.seq, id = `fold-${step}`;
     appendSurface(s, 'assistant/message', assistantToolCallMsg(1, step, [{ id, name: FOCUS_TOOL_NAME, args }]));
     const receipt = await tool.execute(args, { agent: { session: s } });
-    appendSurface(s, 'tool/result', toolResultMsg(1, step, id, receipt.summary));
+    const result = toolResultMsg(1, step, id, receipt.summary);
+    result.meta = tool.output.presentationMeta(args, receipt);
+    if (args.images) assert.ok(result.meta.imageIds.every(value => /^sha256:[a-f0-9]{64}$/.test(value)));
+    appendSurface(s, 'tool/result', result);
     await h.runPreStep({ session: s });
     assert.equal(s.surface.nodes.includes(anchor.seq), true);
     assert.equal(focusEvents(s, 'equivalence').at(-1).data.source.key, receipt.key);
@@ -1260,15 +1301,16 @@ test('a real tool receipt retains only selected blocks across replay, protected 
       return (ev.data.content ?? ev.data.message.content).filter(b => b.type === 'image').map(b => b.attachment.attachmentId);
     });
   };
-  assert.deepEqual(await fold(session, { context: 'I3 and I1', images: ['I3', 'I1'], outstanding: ['deliver'] }), ['c', 'a']);
+  assert.deepEqual(await fold(session, { context: 'two images', images: ['cccccccc', hash('a')], outstanding: ['deliver'] }), [hash('c'), hash('a')]);
+  assert.deepEqual(focusEvents(session, 'references')[0].data.content.map(b => b.type), ['text', 'image', 'image']);
   const restored = replaySession(session);
-  assert.deepEqual(await fold(restored, { context: 'retain' }), ['c', 'a']);
+  assert.deepEqual(await fold(restored, { context: 'retain' }), [hash('c'), hash('a')]);
   assert.deepEqual(focusEvents(restored, 'references')[0].data.source.entries, point('deliver'));
-  assert.deepEqual(await fold(restored, { context: 'change', images: ['I2'], supersedes: ['f1', 'f2'] }), ['b']);
+  assert.deepEqual(await fold(restored, { context: 'change', images: ['bbbbbbbb'], supersedes: ['f1', 'f2'] }), [hash('b')]);
   h.setNow(h.getNow() + 6 * 60000);
   await h.runPreStep({ session: restored });
   assert.deepEqual(focusEvents(restored, 'equivalence').map(e => e.data.source.key), ['f3']);
-  assert.deepEqual(focusEvents(restored, 'references').map(e => e.data.source.images), [['I2']]);
+  assert.deepEqual(focusEvents(restored, 'references').map(e => e.data.source.images), [[hash('b')]]);
   assert.deepEqual(await fold(restored, { context: 'clear', images: [] }), []);
   assert.deepEqual(focusEvents(restored, 'outstanding')[0].data.source.entries, point('deliver'));
   assert.deepEqual(await fold(replaySession(restored), { context: 'still empty' }), []);
@@ -1277,13 +1319,15 @@ test('a real tool receipt retains only selected blocks across replay, protected 
 test('bad IDs, missing files, excessive cost and replayed invalid references never authorize a replacement', async t => {
   const { h, session, agent, check } = fixture(t);
   seedBaseLayer(session);
-  appendSurface(session, 'user/message', withPhotos(userMsg('small'), 'missing'));
+  appendSurface(session, 'user/message', withPhotos(userMsg('small'), '0'));
   const tool = h.registeredTools.get(FOCUS_TOOL_NAME).tool;
+  await assert.rejects(tool.execute({context: 'missing', images: ['00000000']}, {agent}), /unavailable/);
+  await assert.rejects(tool.execute({context: 'short', images: ['0000000']}, {agent}), /array of image IDs/);
   for (const images of [null, 'I1', ['I0'], ['I1', 'I1'], ['I99'], ['I1'], ['a.png'], [5]]) {
     await assert.rejects(tool.execute({ context: 'bad', images }, { agent }), FocusToolArgsError);
   }
-  appendCheckpoint(session, 'bad', { context: 'invalid', images: ['I2'] });
-  appendSurface(session, 'user/message', withPhotos(userMsg('later'), 'cannot-authorize-earlier'));
+  appendCheckpoint(session, 'bad', { context: 'invalid', images: ['eeeeeeee'] });
+  appendSurface(session, 'user/message', withPhotos(userMsg('later'), 'e'));
   await check();
   assert.deepEqual(focusEvents(session, 'equivalence'), []);
   const args = { context: 'larger'.repeat(500) };
