@@ -8,7 +8,7 @@
 
 ### 安装与绑定主对话
 
-要求 DSH `^0.3.0-rc.1`，Node.js `^22.19 || >=24`。
+整合包要求 DSH `>=0.3.0-rc.1`，Node.js `^22.19 || >=24`。
 
 1. 在 DSH 的插件管理中安装并启用 `dsh-life-pipline`。只需要其中几项功能时，也可以直接安装下表中的 `dsh-lpipe-*` 插件。每条管线只依赖生命核心 `dsh-life-core`，整合包可选。
 2. 打开 **设置 → Lpipe 设置**，选择一种方式绑定 LP 主对话。
@@ -46,7 +46,7 @@ Life Pipline is a set of plugins for DeepSeek Harness (DSH). Life Core binds the
 
 ### Install and bind the main conversation
 
-Requires DSH `^0.3.0-rc.1` and Node.js `^22.19 || >=24`.
+The aggregate package requires DSH `>=0.3.0-rc.1` and Node.js `^22.19 || >=24`.
 
 1. In DSH Plugin Manager, install and enable `dsh-life-pipline`. If you only need a few features, install the corresponding `dsh-lpipe-*` plugins listed below. Each pipeline requires only `dsh-life-core`. The aggregate package is optional.
 2. Open **Settings → Lpipe 设置** and choose how to bind the LP main conversation.

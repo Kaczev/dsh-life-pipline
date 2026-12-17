@@ -1,6 +1,6 @@
 {
   "name": "dsh-lpipe-memory",
-  "version": "2.1.3",
+  "version": "2.1.4",
   "type": "module",
   "description": "Manage wishes, settings, and scene-based recollections for Lpipe conversations.",
   "license": "AGPL-3.0-or-later",
@@ -14,9 +14,9 @@
     "./icon": "./assets/icon.png"
   },
   "dependencies": {
-    "dsh-life-core": "^0.1.3"
+    "dsh-life-core": "^0.1.4"
   },
-  "engines": { "dsh": "^0.3.0-rc.1" },
+  "engines": { "dsh": ">=0.3.0-rc.1" },
   "scripts": {
     "test": "node --test \"test/*.test.mjs\"",
     "build-client": "node scripts/build-client.mjs"
