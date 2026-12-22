@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+
 /** Compact, factual schedule feedback, shared by notices and tool results. */
 export function plannedWakeSummary(state) {
   const plans = state.plannedWakes ?? [];
@@ -32,7 +34,7 @@ export function createSettingsFeedback({ snapshot, allowed, now = () => Date.now
       const text = `唤醒设置已在设置页更改。以下是当前状态，不是新的唤醒或指令。\n${plannedWakeSummary(state)}\n自然唤醒：${state.naturalEnabled === false ? '关闭' : '开启'}。${lock}\n${intervals}`;
       reported = current;
       return { ...decision, messages: [...(decision.messages ?? []), {
-        role: 'user', content: [{ type: 'text', text }],
+        id: randomUUID(), role: 'user', content: [{ type: 'text', text }],
         source: { kind: 'dsh-lpipe-wake', form: 'snapshot', summary: '唤醒设置状态更新' },
       }] };
     },

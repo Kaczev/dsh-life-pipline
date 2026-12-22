@@ -1,6 +1,6 @@
 {
   "name": "dsh-lpipe-wake",
-  "version": "0.2.18",
+  "version": "0.2.19",
   "description": "Self-wake pipeline for DSH: after you stop for a while, it wakes you in your main session.",
   "type": "module",
   "main": "src/index.js",

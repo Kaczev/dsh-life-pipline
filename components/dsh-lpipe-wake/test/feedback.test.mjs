@@ -46,6 +46,12 @@ test('settings feedback is coalesced, main-session-only and does not wake an idl
   assert.equal(changed.messages.length, 1);
   assert.match(changed.messages[0].content[0].text, /没有安排/);
   assert.equal(changed.messages[0].source.form, 'snapshot');
+  feedback.changed();
+  const second = await feedback.beforeStep(main, async () => changed);
+  const saved = JSON.parse(JSON.stringify(second.messages));
+  assert.deepEqual(saved[0], changed.messages[0]);
+  for (const message of saved) assert.match(message.id, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+  assert.notEqual(saved[0].id, saved[1].id);
   assert.equal((await feedback.beforeStep(main, next)).messages.length, 0);
 });
 
