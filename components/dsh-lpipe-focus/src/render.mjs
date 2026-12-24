@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
 export const FOCUS_SOURCE_KIND = 'dsh-lpipe-focus';
+export const MAX_RECENT_DIALOGUE_CHARS = 2048;
 
 const escapeClosingTag = (text, tagName) =>
   String(text ?? '').replace(new RegExp(`<\\/${tagName}\\s*>`, 'gi'), (tag) => `<\\${tag.slice(1)}`);
@@ -44,6 +45,9 @@ export function renderFocusLayerText(layer) {
   const sections = layerSections.filter(([field]) => layer[field]?.length).map(([field, label]) =>
     `## ${label}\n\n${escapeClosingTag(renderDetails(layer[field]), 'equivalence')}`);
   if (layer.context) sections.push(escapeClosingTag(layer.context, 'equivalence'));
+  if (layer.recentDialogue) {
+    sections.push(`<recent-dialogue source="session">\n${escapeClosingTag(layer.recentDialogue, 'recent-dialogue')}\n</recent-dialogue>`);
+  }
   if (layer.supersedes.length) sections.unshift(`Supersedes: ${layer.supersedes.join(', ')}`);
   return [`<equivalence key="${layer.key}" source="model-history">`, sections.join('\n\n'), '</equivalence>'].join('\n');
 }
@@ -51,6 +55,7 @@ export function renderFocusLayerText(layer) {
 export function buildFocusLayerMessage(args, now = Date.now()) {
   const layer = { key: args.key, supersedes: Object.freeze([...args.supersedes]) };
   if (args.context) layer.context = args.context;
+  if (args.recentDialogue) layer.recentDialogue = args.recentDialogue;
   for (const [field] of layerSections) if (args[field]) layer[field] = args[field];
   return createFocusUserMessage({
     text: renderFocusLayerText(layer),

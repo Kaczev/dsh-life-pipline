@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { FOCUS_SOURCE_KIND, buildFocusLayerMessage, buildPressureMessage, buildTodoMessage, createFocusUserMessage } from './render.mjs';
+import { FOCUS_SOURCE_KIND, MAX_RECENT_DIALOGUE_CHARS, buildFocusLayerMessage, buildPressureMessage, buildTodoMessage, createFocusUserMessage } from './render.mjs';
 import { referenceMessage } from './images.mjs';
 import { estimateBudget, evaluatePressure, measurePressure } from './pressure.mjs';
 import { FOCUS_TOOL_NAME, collectFocusHistory, readSessionEvents } from './tools.mjs';
@@ -84,6 +84,44 @@ export function isSurfaceSpanBalanced(events, start, end) {
 function replacement(nodes, start, end, msg) {
   return ['user/message', msg, { surfaceOp: { op: 'replace', startSeq: nodes[start], endSeq: nodes[end] }, sourceEventSeqs: nodes.slice(start, end + 1) }];
 }
+function recentDialogueEntry(session, ev) {
+  const message = session.deriveEventMessage?.(ev) ?? (ev.type === 'user/message' ? ev.data : ev.data?.message);
+  if (!message || !Array.isArray(message.content)) return null;
+  let label;
+  if (ev.type === 'user/message') {
+    const source = message.source ?? ev.data?.source;
+    if (source?.kind === 'user' || (source?.kind === 'dsh-lpipe-chat' && source.form === 'notice')) label = 'User';
+  } else if (ev.type === 'assistant/message' && !ev.data?.interrupted
+    && message.role === 'assistant' && message.source?.kind === 'model') label = 'Assistant';
+  if (!label) return null;
+  const text = message.content.filter(block => block?.type === 'text' && typeof block.text === 'string')
+    .map(block => block.text).join('\n').trim();
+  return text ? { label, text } : null;
+}
+function buildRecentDialogue(session, events) {
+  const selected = [];
+  let used = 0;
+  for (let i = events.length - 1; i >= 0; i -= 1) {
+    const entry = recentDialogueEntry(session, events[i]);
+    if (!entry) continue;
+    const prefix = `${entry.label}: `;
+    const separator = selected.length ? '\n\n' : '';
+    const available = MAX_RECENT_DIALOGUE_CHARS - used - separator.length - prefix.length;
+    if (available <= 0) break;
+    if (entry.text.length <= available) {
+      selected.push(`${prefix}${entry.text}`);
+      used += separator.length + prefix.length + entry.text.length;
+      continue;
+    }
+    if (!selected.length) {
+      const marker = ' …[truncated]';
+      const body = Array.from(entry.text).slice(0, Math.max(0, available - marker.length)).join('');
+      if (body) selected.push(`${prefix}${body}${marker}`);
+    }
+    break;
+  }
+  return selected.length ? selected.reverse().join('\n\n') : null;
+}
 function hasIndependentToolDefinitions(session) {
   // On the native request path a surface edit starts a new declaration series.
   // Require that path and immediate schemas; a deferred tool can still need its activation message.
@@ -130,7 +168,9 @@ export function preflightFold(session, layer, history, { tokenMeter, llm }) {
   if (lastLayerIdx < 0) while (start < end && protectedNode(evs[start])) start++;
   const span = evs.slice(start, end).filter(ev => !sectionUpdate(ev));
   if (!cuts[start] || !cuts[end] || span.some(protectedNode)) throw new Error('Cannot fold across protected instructions or incomplete tool results.');
-  const next = [buildFocusLayerMessage(layer), referenceMessage(layer.todos ?? history.currentTodos,
+  const recentDialogue = buildRecentDialogue(session, span);
+  const foldedLayer = recentDialogue ? { ...layer, recentDialogue } : layer;
+  const next = [buildFocusLayerMessage(foldedLayer), referenceMessage(layer.todos ?? history.currentTodos,
     layer.images ?? history.currentImages, history.catalog, Date.now())].filter(Boolean);
   const estimate = msg => tokenMeter?.estimateMessage?.(msg) ?? Math.ceil(charsOfMessage(msg) / 4)
     + (msg.content?.filter?.(b => b.type === 'image').length ?? 0) * 1024;
@@ -150,6 +190,7 @@ export function preflightFold(session, layer, history, { tokenMeter, llm }) {
     const retained = removed === undefined ? 0 : Math.max(0, measured.totalTokens - removed);
     if (retained + cost >= budget) throw new Error('The replacement exceeds the available context budget. Keep less.');
   }
+  return { recentDialogue };
 }
 
 export function foldPendingEquivalences(session, { now = Date.now(), turn = 0, step = 0, onDiagnostic = () => {} } = {}) {
@@ -190,8 +231,21 @@ export function foldPendingEquivalences(session, { now = Date.now(), turn = 0, s
     return null;
   }
   const inputs = [];
+  const latestMatch = matches.at(-1);
+  const hasNewDialogue = matches.some(match => Boolean(match.layer.recentDialogue));
+  if (hasNewDialogue) {
+    for (let j = 0; j <= lastLayerIdx; j++) {
+      const prior = history.sources.get(nodes[j]);
+      if (prior?.recentDialogue) {
+        inputs.push(replacement(nodes, j, j, buildFocusLayerMessage({ ...prior, recentDialogue: undefined }, now)));
+      }
+    }
+  }
   for (const match of matches) {
-    const { i, layer, currentTodos } = match;
+    const { i, currentTodos } = match;
+    const layer = hasNewDialogue && match !== latestMatch
+      ? { ...match.layer, recentDialogue: undefined }
+      : match.layer;
     const end = i + 1;
     const tail = match === matches.at(-1) && referenceMessage(currentTodos, match.currentImages, history.catalog, now);
     for (let j = start; j < i; j++) {

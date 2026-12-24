@@ -15,24 +15,26 @@ const receipt = (seq, id, overrides = {}) => ({ seq, type: 'tool/result', data: 
 const trace = (seq, id, args) => ({ seq, type: 'tool/call', data: { turn: 1, step: 2,
   callId: id, name: 'focus_equate', arguments: JSON.stringify(args) } });
 
-test('only context is required and neither a milestone nor an upcoming reply triggers a fold', async () => {
+test('context and a complete outstanding snapshot are required; replay still accepts older calls', async () => {
   const tool = createFocusEquateTool();
   assert.match(FOCUS_SYSTEM_PROMPT, /substantial history .*context or image pressure reminder/);
   assert.match(FOCUS_SYSTEM_PROMPT, /At critical pressure, fold before continuing other work/);
   assert.match(FOCUS_SYSTEM_PROMPT, /within their original scope unless new evidence changes them/);
-  assert.doesNotMatch(FOCUS_SYSTEM_PROMPT, /before a reply|next substantive/);
-  assert.match(tool.description, /proposals, decisions, attempts, and verified results/);
-  assert.deepEqual(tool.parameters.required, ['context']);
+  assert.match(FOCUS_SYSTEM_PROMPT, /continuity across topics/);
+  assert.match(tool.description, /Recent dialogue is excerpted automatically/);
+  assert.deepEqual(tool.parameters.required, ['context', 'outstanding']);
   assert.equal(tool.parameters.additionalProperties, false);
   assert.deepEqual(Object.keys(tool.parameters.properties), ['context', 'images', 'outstanding', 'supersedes']);
   assert.equal(tool.parameters.properties.outstanding.items.type, 'string');
-  assert.equal((await tool.execute({ context: 'Done.' })).key, 'f1');
+  assert.equal((await tool.execute({ context: 'Done.', outstanding: [] })).key, 'f1');
+  await assert.rejects(tool.execute({ context: 'Done.' }), /outstanding is required/);
   for (const extra of [legacy('old'), { next: [] }, { todos: [] }, { outstanding: [{}] }, { context: null }]) {
-    await assert.rejects(tool.execute({ context: 'Done.', ...extra }), { code: 'INVALID_ARGS' });
+    await assert.rejects(tool.execute({ context: 'Done.', outstanding: [], ...extra }), { code: 'INVALID_ARGS' });
   }
+  assert.deepEqual([...collectFocusHistory([call(0, 'old', { context: 'Old call.' }), receipt(1, 'old')]).keys], ['f1']);
 });
 
-test('failed calls cannot clear outstanding requests or reserve IDs; omitted lists persist', async () => {
+test('failed calls cannot clear requests or reserve IDs; each new call supplies its full snapshot', async () => {
   const events = [stored(0, legacy('f2')), user(1, buildTodoMessage(point('Write the review.')).source)];
   const execute = args => createFocusEquateTool().execute(args, { agent: { session: { events } } });
   const clear = { context: 'Reviewed.', outstanding: [] };
@@ -41,7 +43,7 @@ test('failed calls cannot clear outstanding requests or reserve IDs; omitted lis
   const args = { context: 'Reviewed.', outstanding: ['Report.'], supersedes: ['f2'] };
   assert.equal((await execute(args)).key, 'f3');
   events.push(call(4, 'a', args), receipt(5, 'a'));
-  const more = { context: 'No changes.', supersedes: ['f3'] };
+  const more = { context: 'No changes.', outstanding: ['Report.'], supersedes: ['f3'] };
   assert.equal((await execute(more)).key, 'f4');
   events.push(call(6, 'b', more), receipt(7, 'b'));
   assert.deepEqual(collectFocusHistory(events).currentTodos, point('Report.'));
@@ -79,7 +81,7 @@ test('long multiline accounts and outstanding work escape only the visible end t
 });
 
 test('source-only restore accepts identical copies but not conflicts or future references', () => {
-  const args = { context: 'Confirmed.', supersedes: ['first'] };
+  const args = { context: 'Confirmed.', outstanding: [], supersedes: ['first'] };
   const b = validateFocusEquateArgs(args, new Set(['first']));
   const events = [stored(0, legacy('first')), call(1, 'b', args), receipt(2, 'b'), stored(3, b), stored(4, b),
     stored(5, { ...b, context: 'Changed.' }), stored(6, { ...b, key: 'invalid', supersedes: ['future'] }), stored(7, legacy('future'))];

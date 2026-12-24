@@ -45,6 +45,19 @@ export function apply(ctx, options = {}, internals = {}) {
     });
   });
   const allowed = options.allowed ?? createFocusSessionGate(root, agent => rootOf?.(agent));
+  const focusEnabled = agent => {
+    const registry = toolRegistrar?.registry;
+    if (!registry?.get(FOCUS_TOOL_NAME)) return false;
+    const enabled = allowed(agent);
+    try {
+      if (Boolean(registry.get(FOCUS_TOOL_NAME, agent)) !== enabled) {
+        registry.set(agent, enabled ? [FOCUS_TOOL_NAME] : []);
+      }
+      return enabled && Boolean(registry.get(FOCUS_TOOL_NAME, agent));
+    } catch {
+      return false;
+    }
+  };
   const now = options.now ?? (() => Date.now());
   const diagnosticPath = join(root, 'focus.jsonl');
 
@@ -70,17 +83,7 @@ export function apply(ctx, options = {}, internals = {}) {
   const preStep = createPreStepHandler({
     services,
     loadConfig: () => loadConfig(root),
-    allowed(agent) {
-      // DSH records a child's live owner only after agent/created has returned.
-      // Reconcile this component's single tool before the step builds its request.
-      const registry = toolRegistrar?.registry;
-      if (!registry) return false;
-      const enabled = allowed(agent);
-      if (Boolean(registry.get(FOCUS_TOOL_NAME, agent)) !== enabled) {
-        registry.set(agent, enabled ? [FOCUS_TOOL_NAME] : []);
-      }
-      return enabled;
-    },
+    allowed: focusEnabled,
     now,
     onDiagnostic: writeDiagnostic,
   });
@@ -92,7 +95,14 @@ export function apply(ctx, options = {}, internals = {}) {
     toolsCtx.effect(() => {
       const registrar = createAgentToolRegistrar(toolsCtx, internals.AgentToolRegistry);
       toolRegistrar = registrar;
-      registerFocusTool(registrar, tool, allowed);
+      try {
+        registerFocusTool(registrar, tool, allowed);
+      } catch (error) {
+        if (toolRegistrar === registrar) toolRegistrar = undefined;
+        registrar.dispose();
+        writeDiagnostic({ event: 'tool-registration-error', message: String(error?.message ?? error) });
+        return;
+      }
       return () => { if (toolRegistrar === registrar) toolRegistrar = undefined; registrar.dispose(); };
     });
   });
@@ -103,7 +113,7 @@ export function apply(ctx, options = {}, internals = {}) {
       order: FOCUS_PROMPT_ORDER,
       interpolate: false,
       text: FOCUS_SYSTEM_PROMPT,
-    }, allowed));
+    }, focusEnabled));
   });
 
   ctx.inject(['connection'], (connectionCtx) => {
