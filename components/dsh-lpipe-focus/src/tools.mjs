@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { FOCUS_SOURCE_KIND, MAX_RECENT_DIALOGUE_CHARS } from './render.mjs';
 import { isImageId, ImageCatalog, ImageReferenceError, verifySelection } from './images.mjs';
+import { checkSeqs, FocusToolArgsError, resolveSpeech, seqSchema } from './sources.mjs';
 
 export const FOCUS_TOOL_NAME = 'focus_equate';
 
@@ -8,15 +9,7 @@ export const MAX_KEY_LENGTH = 120;
 
 const TEXT_FORBIDDEN_CONTROLS = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/u;
 
-export class FocusToolArgsError extends Error {
-  constructor(violations) {
-    const list = Array.isArray(violations) ? violations : [String(violations)];
-    super(`invalid arguments: ${list.join('; ')}`);
-    this.name = 'ToolArgsError';
-    this.code = 'INVALID_ARGS';
-    this.violations = list;
-  }
-}
+export { FocusToolArgsError };
 
 export function readSessionEvents(session) {
   if (!session) return [];
@@ -25,17 +18,6 @@ export function readSessionEvents(session) {
     return Array.isArray(events) ? events : [];
   }
   return Array.isArray(session.events) ? session.events : [];
-}
-
-function latestAssistantToolCalls(events) {
-  for (let index = events.length - 1; index >= 0; index -= 1) {
-    const event = events[index];
-    if (event?.type !== 'assistant/message') continue;
-    const content = event.data?.message?.content;
-    if (!Array.isArray(content)) return [];
-    return content.filter((block) => block?.type === 'tool-call');
-  }
-  return [];
 }
 
 const KEY_PATTERN = '^[a-z0-9]+(?:-[a-z0-9]+)*$';
@@ -85,14 +67,14 @@ function normalizeDetailList(value, field) {
   return entries;
 }
 
-function references(supersedes, knownKeys, key) {
+function references(supersedes, knownKeys, key, anchors) {
   if (!Array.isArray(supersedes)) throw new FocusToolArgsError('supersedes must be an array of earlier layer keys');
   const refs = new Set();
   for (const ref of supersedes) {
     checkKey(ref, 'supersedes item');
     if (ref === key) throw new FocusToolArgsError('a layer cannot supersede itself');
     if (refs.has(ref)) throw new FocusToolArgsError(`duplicate supersedes key "${ref}"`);
-    if (knownKeys && !knownKeys.has(ref)) throw new FocusToolArgsError(`unknown earlier layer key "${ref}"`);
+    if (knownKeys && !knownKeys.has(ref) && !anchors?.has(ref)) throw new FocusToolArgsError(`unknown earlier layer key "${ref}"`);
     refs.add(ref);
   }
   return [...refs];
@@ -104,19 +86,34 @@ function nonblank(value, field) {
   return text;
 }
 
-export function validateFocusEquateArgs(args, knownKeys = new Set(), { requireOutstanding = true } = {}) {
+function groups(value, key, knownKeys) {
+  if (!Array.isArray(value)) throw new FocusToolArgsError('verbatim must be an array');
+  return Array.from(value, (group, i) => {
+    if (!group || typeof group !== 'object' || Object.keys(group).some(k => !['note', 'seq'].includes(k))) {
+      throw new FocusToolArgsError(`verbatim[${i}] requires note and seq`);
+    }
+    const note = nonblank(group.note, `verbatim[${i}].note`);
+    const seq = checkSeqs(group.seq);
+    if (knownKeys?.has(`${key}-v${i + 1}`)) throw new FocusToolArgsError('anchor conflicts with a historical key');
+    return { note, seq };
+  });
+}
+
+export function validateFocusEquateArgs(args, knownKeys = new Set(), { requireOutstanding = true, anchors } = {}) {
   if (!args || typeof args !== 'object' || Array.isArray(args)) throw new FocusToolArgsError('arguments must be an object');
   for (const field of Object.keys(args)) {
-    if (!['context', 'images', 'outstanding', 'supersedes'].includes(field)) throw new FocusToolArgsError(`unexpected property "${field}"`);
+    if (!['context', 'images', 'outstanding', 'supersedes', 'verbatim'].includes(field)) throw new FocusToolArgsError(`unexpected property "${field}"`);
   }
   if (requireOutstanding && !Object.hasOwn(args, 'outstanding')) {
     throw new FocusToolArgsError('outstanding is required as a complete snapshot; pass [] when none remain');
   }
   // Successful layers, including retired ones, reserve their IDs across restarts.
-  let index = knownKeys.size + 1;
-  while (knownKeys.has(`f${index}`)) index++;
+  const reserved = new Set([...(knownKeys?.keys?.() ?? knownKeys ?? []), ...(anchors?.keys?.() ?? [])]);
+  let index = [...reserved].filter(key => typeof key === 'string' && !/-v[1-9][0-9]*$/u.test(key)).length + 1;
+  while (reserved.has(`f${index}`)) index++;
   const key = `f${index}`;
-  const layer = { key, context: nonblank(args.context, 'context'), supersedes: references(args.supersedes === undefined ? [] : args.supersedes, knownKeys, key) };
+  const layer = { key, context: nonblank(args.context, 'context'), supersedes: references(args.supersedes === undefined ? [] : args.supersedes, knownKeys, key, anchors) };
+  if (args.verbatim !== undefined) layer.verbatim = groups(args.verbatim, key, reserved);
   if (Object.hasOwn(args, 'images')) {
     if (!Array.isArray(args.images) || !args.images.every(isImageId)) {
       throw new FocusToolArgsError('images must be an array of image IDs');
@@ -132,8 +129,8 @@ export function validateFocusEquateArgs(args, knownKeys = new Set(), { requireOu
 }
 
 // Decode the old contract only on replay. Its action hints never reach the surface.
-function decodeLayer(args, knownKeys, currentTodos = []) {
-  if (args && Object.hasOwn(args, 'context')) return validateFocusEquateArgs(args, knownKeys, { requireOutstanding: false });
+function decodeLayer(args, knownKeys, currentTodos = [], anchors) {
+  if (args && Object.hasOwn(args, 'context')) return validateFocusEquateArgs(args, knownKeys, { requireOutstanding: false, anchors });
   if (!args || typeof args !== 'object' || Array.isArray(args)) throw new FocusToolArgsError('invalid legacy layer');
   for (const field of Object.keys(args)) {
     if (!LAYER_FIELDS.has(field)) throw new FocusToolArgsError(`unexpected legacy field "${field}"`);
@@ -157,16 +154,17 @@ function decodeLayer(args, knownKeys, currentTodos = []) {
   return layer;
 }
 
-export function readFocusLayerSource(source, knownKeys) {
+export function readFocusLayerSource(source, knownKeys, anchors = new Map()) {
   if (source?.kind !== FOCUS_SOURCE_KIND || source.layer !== 'equivalence') return null;
   const { kind, layer, createdAt, ...args } = source;
   if (Object.hasOwn(args, 'todos') || Object.hasOwn(args, 'next')) return null;
   try {
     if (Object.hasOwn(args, 'context')) {
-      const { key, context, supersedes, recentDialogue, ...extra } = args;
+      const { key, context, supersedes, recentDialogue, verbatim, ...extra } = args;
       checkKey(key, 'key');
       if (Object.keys(extra).length || knownKeys?.has(key)) return null;
-      const result = { key, context: nonblank(context, 'context'), supersedes: references(supersedes, knownKeys, key) };
+      const result = { key, context: nonblank(context, 'context'), supersedes: references(supersedes, knownKeys, key, anchors) };
+      if (verbatim !== undefined) result.verbatim = groups(verbatim, key, new Set([...(knownKeys?.keys?.() ?? knownKeys ?? []), ...(anchors?.keys?.() ?? [])]));
       if (recentDialogue !== undefined) {
         if (typeof recentDialogue !== 'string' || recentDialogue.length > MAX_RECENT_DIALOGUE_CHARS) return null;
         if (recentDialogue) result.recentDialogue = recentDialogue;
@@ -194,6 +192,12 @@ function normalizeSeedTodos(source) {
 // can precede its folded layer on restore. Never derive identity from message text.
 export function collectFocusHistory(events, beforeSeq = Infinity, session) {
   const layersByKey = new Map();
+  const anchors = new Map(), retired = new Set();
+  const visibleLayers = new Map();
+  function remember(layer) {
+    layersByKey.set(layer.key, layer);
+    layer.verbatim?.forEach((group, i) => anchors.set(`${layer.key}-v${i + 1}`, { key: `${layer.key}-v${i + 1}`, ...group }));
+  }
   const checkpoints = new Map();
   const sources = new Map();
   const catalog = new ImageCatalog();
@@ -229,9 +233,10 @@ export function collectFocusHistory(events, beforeSeq = Infinity, session) {
         try {
           const decode = raw => typeof raw === 'string' ? JSON.parse(raw) : raw;
           const args = decode(match.raw ?? match.trace);
-          const layer = decodeLayer(args, layersByKey, currentTodos);
+          const layer = decodeLayer(args, layersByKey, currentTodos, anchors);
           if (match.traced && match.raw != null && match.trace !== match.raw
-            && !isDeepStrictEqual(layer, decodeLayer(decode(match.trace), layersByKey, currentTodos))) break;
+            && !isDeepStrictEqual(layer, decodeLayer(decode(match.trace), layersByKey, currentTodos, anchors))) break;
+          for (const group of layer.verbatim ?? []) resolveSpeech(events, group.seq, match.seq);
           // Resolve legacy receipts at their original log position, before later collisions.
           if (layer.images) layer.images = catalog.selection(layer.images);
           const recentDialogue = data.meta?.recentDialogue;
@@ -241,7 +246,7 @@ export function collectFocusHistory(events, beforeSeq = Infinity, session) {
           currentImages = layer.images ?? currentImages;
           currentTodos = Object.hasOwn(layer, 'todos') ? layer.todos : currentTodos;
           checkpoints.set(match.seq, { layer, args, currentTodos, currentImages });
-          layersByKey.set(layer.key, layer);
+          remember(layer);
         } catch (error) {
           if (!(error instanceof FocusToolArgsError || error instanceof SyntaxError || error instanceof ImageReferenceError)) throw error;
         }
@@ -250,6 +255,27 @@ export function collectFocusHistory(events, beforeSeq = Infinity, session) {
       case 'user/message': {
         pending = null;
         const source = data?.source;
+        if (source?.kind === FOCUS_SOURCE_KIND && source.layer === 'anchors') {
+          const rows = source.groups;
+          try {
+            if (!Array.isArray(rows) || !rows.length) break;
+            const seen = new Set();
+            const parsed = rows.map((group, index) => {
+              if (!group || typeof group.key !== 'string' || !/^[a-z0-9]+(?:-[a-z0-9]+)*-v[1-9][0-9]*$/u.test(group.key)) throw new FocusToolArgsError('invalid anchor key');
+              if (seen.has(group.key)) throw new FocusToolArgsError('duplicate anchor key');
+              seen.add(group.key);
+              return { key: group.key, note: nonblank(group.note, `groups[${index}].note`), seq: checkSeqs(group.seq) };
+            });
+            for (const group of parsed) resolveSpeech(events, group.seq, ev.seq);
+            if (parsed.some(group => anchors.has(group.key) && !isDeepStrictEqual(anchors.get(group.key), group))) break;
+            for (const group of parsed) anchors.set(group.key, group);
+            visibleLayers.set(ev.seq, { kind: 'anchors', groups: parsed });
+            break;
+          } catch (error) {
+            if (error instanceof FocusToolArgsError) break;
+            throw error;
+          }
+        }
         // A seed may contain only materialized messages. Structured entries are authoritative.
         if (!checkpoints.size && source?.kind === FOCUS_SOURCE_KIND && source.layer === 'references'
           && observed.length && catalog.matchesSeed(source.images, observed)) {
@@ -260,7 +286,7 @@ export function collectFocusHistory(events, beforeSeq = Infinity, session) {
           currentTodos = normalizeSeedTodos(source) ?? currentTodos;
         }
         const layer = readFocusLayerSource(source);
-        if (!layer || layer.supersedes.some(key => !layersByKey.has(key))) break;
+        if (!layer || anchors.has(layer.key) || layer.supersedes.some(key => !layersByKey.has(key) && !anchors.has(key))) break;
         const prior = layersByKey.get(layer.key);
         if (prior) {
           const { todos, images, next, ...materialized } = prior;
@@ -268,7 +294,17 @@ export function collectFocusHistory(events, beforeSeq = Infinity, session) {
           if (!layer.recentDialogue) delete materialized.recentDialogue;
           if (!isDeepStrictEqual(materialized, layer)) break;
         }
-        layersByKey.set(layer.key, layer);
+        if (!prior && layer.verbatim) {
+          try {
+            for (const group of groups(layer.verbatim, layer.key, layersByKey)) resolveSpeech(events, group.seq, ev.seq);
+          } catch (error) {
+            if (error instanceof FocusToolArgsError) break;
+            throw error;
+          }
+        }
+        remember(layer);
+        visibleLayers.set(ev.seq, { kind: 'equivalence', layer });
+        for (const key of layer.supersedes) retired.add(key);
         sources.set(ev.seq, layer);
         break;
       }
@@ -277,7 +313,7 @@ export function collectFocusHistory(events, beforeSeq = Infinity, session) {
         break;
     }
   }
-  return { keys: new Set(layersByKey.keys()), checkpoints, sources, currentTodos, currentImages, catalog };
+  return { keys: new Set([...layersByKey.keys(), ...anchors.keys()]), anchors, retired, visibleLayers, checkpoints, sources, currentTodos, currentImages, catalog };
 }
 
 export function createFocusEquateTool({ onDiagnostic = () => {}, services = () => ({}), preflight } = {}) {
@@ -286,6 +322,7 @@ export function createFocusEquateTool({ onDiagnostic = () => {}, services = () =
     description: [
       'Replace the conversation since the last fold with a self-contained account and selected images. Call alone after other tool calls return.',
       'Preserve what was learned, established, and experienced across topics, including what still matters after work ends or attention shifts. Distinguish requests, proposals, decisions, attempts, and verified results.',
+      'Use `verbatim` to keep exact wording available. Group source seqs by the reason they matter.',
       'Earlier layers remain unless superseded.',
     ].join('\n\n'),
     parameters: {
@@ -295,11 +332,16 @@ export function createFocusEquateTool({ onDiagnostic = () => {}, services = () =
           description: 'The complete current list of unfulfilled user requests and commitments, including paused or conditional ones. Pass [] if none remain.' },
         context: { type: 'string', pattern: '\\S',
           description: 'The context needed to retain the meaning and effects of the replaced history, including reasoning, constraints, outcomes, and their scope.' },
+        verbatim: { type: 'array', description: 'Groups of source event seqs with one brief note explaining why their exact wording matters. Omit when adding no passages.',
+          items: { type: 'object', additionalProperties: false, required: ['note', 'seq'], properties: {
+            note: { type: 'string', pattern: '\\S', description: 'Briefly identify this group for later recall.' },
+            seq: seqSchema,
+          } } },
         images: { type: 'array', uniqueItems: true, items: { type: 'string' },
           description: 'Images to keep visible by attachment ID or unique SHA-256 prefix (8+ hex digits). Omit to retain the selection; pass [] to clear it.' },
         supersedes: { type: 'array',
           items: { type: 'string', pattern: KEY_PATTERN, maxLength: MAX_KEY_LENGTH },
-          description: 'IDs of earlier layers fully replaced by this account.' },
+          description: 'IDs of earlier equivalence layers or source anchor groups fully replaced by this account.' },
       },
     },
     output: {
@@ -318,7 +360,9 @@ export function createFocusEquateTool({ onDiagnostic = () => {}, services = () =
     async execute(args, exec) {
       const session = exec?.agent?.session;
       const events = readSessionEvents(session);
-      const siblingCalls = latestAssistantToolCalls(events);
+      const latest = events.findLast(e => e.type === 'assistant/message');
+      const content = latest?.data?.message?.content;
+      const siblingCalls = Array.isArray(content) ? content.filter(b => b.type === 'tool-call') : [];
       if (siblingCalls.length > 1) {
         onDiagnostic({
           event: 'rejected-parallel',
@@ -331,7 +375,9 @@ export function createFocusEquateTool({ onDiagnostic = () => {}, services = () =
         );
       }
       const history = collectFocusHistory(events, Infinity, session);
-      const layer = validateFocusEquateArgs(args, history.keys);
+      const layer = validateFocusEquateArgs(args, history.keys, { anchors: history.anchors });
+      const before = siblingCalls[0]?.name === FOCUS_TOOL_NAME ? latest.seq : session?.seq;
+      for (const group of layer.verbatim ?? []) resolveSpeech(events, group.seq, before);
       const runtime = services();
       try {
         if (layer.images) layer.images = history.catalog.selection(layer.images);

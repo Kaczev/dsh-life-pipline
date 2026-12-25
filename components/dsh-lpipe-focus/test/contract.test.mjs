@@ -30,7 +30,7 @@ test('context and a complete outstanding snapshot are required; replay still acc
   assert.ok(!Object.hasOwn(tool.output.schema.properties, 'recentDialogue'));
   assert.deepEqual(tool.parameters.required, ['outstanding', 'context']);
   assert.equal(tool.parameters.additionalProperties, false);
-  assert.deepEqual(Object.keys(tool.parameters.properties), ['outstanding', 'context', 'images', 'supersedes']);
+  assert.deepEqual(Object.keys(tool.parameters.properties), ['outstanding', 'context', 'verbatim', 'images', 'supersedes']);
   assert.equal(tool.parameters.properties.outstanding.items.type, 'string');
   assert.equal((await tool.execute({ context: 'Done.', outstanding: [] })).key, 'f1');
   await assert.rejects(tool.execute({ context: 'Done.' }), /outstanding is required/);

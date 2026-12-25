@@ -1,6 +1,6 @@
 {
   "name": "dsh-lpipe-focus",
-  "version": "5.1.2",
+  "version": "5.2.0",
   "type": "module",
   "description": "Short-term working context management with equivalence layers for Lpipe.",
   "license": "AGPL-3.0-or-later",

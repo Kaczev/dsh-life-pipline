@@ -4,14 +4,14 @@
 
 ## 中文
 
-模型用更短的等效层替代一段对话。即使工作已经结束或话题发生变化，模型也应保留仍会影响理解、回应和行动的经验、共同经历与既定做法，并说明判断依据和验证范围。每次折叠时，模型都要完整列出尚未兑现的请求和承诺，包括暂缓或附带条件的事项。DSH 保留原始聊天记录。
+模型用更短的等效层替代一段对话。即使工作已经结束或话题发生变化，模型也应保留仍会影响理解、回应和行动的经验、共同经历与既定做法，并说明判断依据和验证范围。每次折叠时，模型都要完整列出尚未兑现的请求和承诺，包括暂缓或附带条件的事项。需要逐字保留的内容按来源序号分组；聚焦会自动取回原文，并在大抛弃时留下轻量出处锚层。`focus_read` 可以按序号精读原始用户或助手消息。DSH 保留原始聊天记录。
 
 ### 开启聚焦
 
 1. 在 DSH 的插件管理器安装并启用 `dsh-lpipe-focus`，或在整套生命管线里启用聚焦管线。绑定 LP 主对话后，默认覆盖这条对话及其子智能体。[安装与绑定指南](https://github.com/Kaczev/dsh-life-pipline#安装与绑定主对话)
 2. 打开 **Lpipe 设置 → 聚焦管线**。打开 **所有顶层对话生效** 可以让其他对话也使用聚焦。关闭 **包含子智能体** 可以单独停用子智能体里的聚焦功能。两个开关都会立即保存。
 
-当大量历史可以简写或上下文、图片空间紧张时，模型会考虑折叠。新折叠不再自动附上近期对话。原话重要时，可以请模型把它写进等效层。旧会话仍可恢复。
+当大量历史可以简写或上下文、图片空间紧张时，模型会考虑折叠。新折叠不再自动附上近期对话。运行时会为用户、助手及可见上下文消息提供来源序号。需要保留原话时，模型在 `focus_equate` 的 `verbatim` 中按主题分组列出序号；工具会核对并取回原文。低频需要时可调用 `focus_read` 读取序号。旧会话仍可恢复。
 
 ### 保留参考图
 
@@ -33,14 +33,14 @@ Imagen 1.4 起可以独立使用同一套引用。聚焦不再为新图片编号
 
 ## English
 
-Focus replaces part of a conversation with a shorter account. Even after work ends or the topic changes, the model should retain lessons, shared experiences and established practices that still inform its understanding, responses and actions, along with the evidence and scope of verified results. Each fold lists all open requests and commitments, including paused or conditional ones. DSH keeps the original history.
+Focus replaces part of a conversation with a shorter account. Even after work ends or the topic changes, the model should retain lessons, shared experiences and established practices that still inform its understanding, responses and actions, along with the evidence and scope of verified results. Each fold lists all open requests and commitments, including paused or conditional ones. Exact wording is grouped by source seq and resolved by Focus; old layers can become lightweight source anchors during large discard. `focus_read` retrieves an original user or assistant message by seq. DSH keeps the original history.
 
 ### Turn on Focus
 
 1. Install and enable `dsh-lpipe-focus` in the DSH Plugin Manager, or enable Focus if you installed the Life Pipeline bundle. After you bind an LP main conversation, Focus applies there and to its subagents by default. [Installation and binding guide](https://github.com/Kaczev/dsh-life-pipline#install-and-bind-the-main-conversation)
 2. Open **Lpipe 设置 → 聚焦管线**. Turn on **所有顶层对话生效** to include your other top-level conversations. Turn off **包含子智能体** to exclude subagents. Both switches save immediately.
 
-The model considers folding when substantial history can be shortened or context or image pressure rises. New folds no longer append recent dialogue automatically. Ask the model to quote exact wording when it matters. Older layers still work.
+The model considers folding when substantial history can be shortened or context or image pressure rises. New folds no longer append recent dialogue automatically. Runtime context includes source seqs for user, assistant and visible context messages. To preserve exact wording, group source seqs by reason in `focus_equate`'s `verbatim` field; Focus validates the references and retrieves the original text. Call `focus_read` for an original passage when needed. Older layers still work.
 
 ### Keeping reference images
 

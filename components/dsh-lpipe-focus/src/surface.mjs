@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { FOCUS_SOURCE_KIND, buildFocusLayerMessage, buildPressureMessage, buildTodoMessage, createFocusUserMessage } from './render.mjs';
+import { FOCUS_SOURCE_KIND, activeGroups, buildAnchorMessage, buildFocusLayerMessage, buildPressureMessage, buildSeqNotice, buildTodoMessage, createFocusUserMessage } from './render.mjs';
 import { referenceMessage } from './images.mjs';
 import { estimateBudget, evaluatePressure, measurePressure } from './pressure.mjs';
 import { FOCUS_TOOL_NAME, collectFocusHistory, readSessionEvents } from './tools.mjs';
@@ -130,7 +130,7 @@ export function preflightFold(session, layer, history, { tokenMeter, llm }) {
   if (lastLayerIdx < 0) while (start < end && protectedNode(evs[start])) start++;
   const span = evs.slice(start, end).filter(ev => !sectionUpdate(ev));
   if (!cuts[start] || !cuts[end] || span.some(protectedNode)) throw new Error('Cannot fold across protected instructions or incomplete tool results.');
-  const next = [buildFocusLayerMessage(layer), referenceMessage(layer.todos ?? history.currentTodos,
+  const next = [buildFocusLayerMessage(layer, Date.now(), events, history.retired), referenceMessage(layer.todos ?? history.currentTodos,
     layer.images ?? history.currentImages, history.catalog, Date.now())].filter(Boolean);
   const estimate = msg => tokenMeter?.estimateMessage?.(msg) ?? Math.ceil(charsOfMessage(msg) / 4)
     + (msg.content?.filter?.(b => b.type === 'image').length ?? 0) * 1024;
@@ -183,7 +183,7 @@ export function foldPendingEquivalences(session, { now = Date.now(), turn = 0, s
       const hasHint = layerOf(evs[hint]) === 'objective' && sourceOf(evs[hint]).origin === 'model';
       if (hasHint || todo) {
         const prior = todo ? buildTodoMessage(collectFocusHistory(events, nodes[start] + 1, session).currentTodos, now)
-          : buildFocusLayerMessage(history.sources.get(nodes[lastLayerIdx]), now);
+          : buildFocusLayerMessage(history.sources.get(nodes[lastLayerIdx]), now, events, history.retired);
         if (prior) session.append([replacement(nodes, todo ? start : lastLayerIdx, hasHint ? hint : start, prior)]);
       }
     }
@@ -199,7 +199,7 @@ export function foldPendingEquivalences(session, { now = Date.now(), turn = 0, s
       if (start < j) inputs.push(replacement(nodes, start, j - 1, coveredBy(layer.key)));
       start = j + 1;
     }
-    inputs.push(replacement(nodes, start, tail ? i : end, buildFocusLayerMessage(layer, now)));
+    inputs.push(replacement(nodes, start, tail ? i : end, buildFocusLayerMessage(layer, now, events, history.retired)));
     if (tail) inputs.push(replacement(nodes, end, end, tail));
     start = end + 1;
   }
@@ -216,36 +216,54 @@ export function foldPendingEquivalences(session, { now = Date.now(), turn = 0, s
 export function compactEquivalencesIfNeeded(session, config, { incomingMessages = [], now = Date.now(), onDiagnostic = () => {}, tokenMeter, llm } = {}) {
   const events = readSessionEvents(session);
   if (hasActiveCompaction(events)) return null;
-  const { nodes, surfaceEvents: evs, cuts, lastLayerIdx, history } = inspectLayers(session, events);
-  if (lastLayerIdx < 0) return null;
+  const { nodes, surfaceEvents: evs, history } = inspectLayers(session, events);
+  const { visibleLayers, retired } = history;
+  if (!visibleLayers.size || !retired.size) return null;
   const last = lastModelInteractionTime(events);
   const idle = last !== null && now - last >= config.idleMinutes * 60_000;
-  if (!idle && !measurePressure({ session, incoming: incomingMessages, evs, config, tokenMeter, llm }).level) return null;
-  const { sources } = history;
-  const inputs = [], removedKeys = [];
-  for (let i = 0; i < evs.length;) {
-    if (!sources.has(nodes[i]) || !cuts[i]) { i++; continue; }
-    const begin = i;
-    while (i < evs.length && sources.has(nodes[i]) && cuts[i + 1]) i++;
-    if (i === begin) { i++; continue; }
-    const covered = new Set(), drop = new Set();
-    for (let j = i - 1; j >= begin; j--) {
-      const s = sourceOf(evs[j]);
-      if (covered.has(s.key)) drop.add(j);
-      for (const k of s.supersedes) covered.add(k);
+  const collect = idle || !!measurePressure({ session, incoming: incomingMessages, evs, config, tokenMeter, llm }).level;
+  const targets = new Map(), removedKeys = [];
+  for (const [seq, item] of visibleLayers) {
+    const index = nodes.indexOf(seq);
+    if (index < 0) continue;
+    let next;
+    if (item.kind === 'equivalence') {
+      const { layer } = item;
+      const active = activeGroups(layer, retired);
+      if (collect && retired.has(layer.key)) {
+        next = active.length ? buildAnchorMessage(active) : null;
+        removedKeys.push(layer.key);
+      } else if (active.length !== (layer.verbatim?.length ?? 0)) {
+        next = buildFocusLayerMessage(layer, now, events, retired);
+      }
+    } else {
+      const active = item.groups.filter(group => !retired.has(group.key));
+      if (active.length !== item.groups.length) {
+        next = active.length ? buildAnchorMessage(active) : null;
+        if (!active.length) removedKeys.push(...item.groups.map(group => group.key));
+      }
     }
-    // A replace-only surface can discard consecutive dead layers by replacing them together with their next live neighbor.
-    for (let j = begin; j < i;) {
-      if (!drop.has(j)) { j++; continue; }
-      const start = j;
-      while (drop.has(j)) { removedKeys.push(sourceOf(evs[j]).key); j++; }
-      inputs.push(replacement(nodes, start, j, { ...evs[j].data, id: randomUUID() }));
-      j++;
+    if (next === undefined) continue;
+    const current = evs[index].data;
+    if (next && next.content?.[0]?.text === current.content?.[0]?.text && JSON.stringify(next.source) === JSON.stringify(current.source)) continue;
+    targets.set(index, next);
+  }
+  const inputs = [], consumed = new Set();
+  for (const [index, message] of targets) {
+    if (consumed.has(index)) continue;
+    if (message) { inputs.push(replacement(nodes, index, index, message)); continue; }
+    const next = index + 1;
+    if (next < evs.length && !consumed.has(next) && (!targets.has(next) || targets.get(next))) {
+      const neighbor = targets.get(next) ?? { ...evs[next].data, id: randomUUID() };
+      inputs.push(replacement(nodes, index, next, neighbor));
+      consumed.add(next);
+    } else {
+      inputs.push(replacement(nodes, index, index, coveredBy('verbatim')));
     }
   }
   if (!inputs.length) return null;
   session.append(inputs);
-  const result = { reason: idle ? 'idle' : 'threshold', removedKeys };
+  const result = { reason: idle ? 'idle' : collect ? 'threshold' : 'supersedes', removedKeys };
   onDiagnostic({ event: 'compacted', sessionId: session.id, ...result });
   return result;
 }
@@ -264,11 +282,14 @@ export function createPreStepHandler({ loadConfig, allowed, services = () => ({}
     const decision = await next();
     if (!decision || decision.kind === 'reject' || signal?.aborted) return decision;
     const events = readSessionEvents(session);
-    const { surfaceEvents: evs, lastLayerIdx } = inspectLayers(session, events);
-    const incoming = decision.messages ?? [];
+    const { nodes, surfaceEvents: evs, lastLayerIdx } = inspectLayers(session, events);
+    let incoming = decision.messages ?? [];
     try {
+      const notice = buildSeqNotice(events, nodes, incoming);
+      if (notice) incoming = [...incoming, notice];
       const state = evaluatePressure({ ...services(), session, incoming, evs, lastLayerIdx, config, onDiagnostic });
       if (state) return { ...decision, messages: [...incoming, buildPressureMessage(state)] };
+      if (notice) return { ...decision, messages: incoming };
     } catch (error) { report('nudge-error', error); }
     return decision;
   };

@@ -390,8 +390,8 @@ test('unconverted nudge fires once per span, not again on growth or new requests
 
     // The test meter charges one token per character against a 40K budget.
     const d1 = await h.runPreStep(agent, [], { turn: 1, step: 2 });
-    assert.equal(d1.messages.length, 1);
-    const nudgeMsg = d1.messages[0];
+    const nudgeMsg = d1.messages.find(message => message.source?.layer === 'nudge');
+    assert.ok(nudgeMsg);
     assert.equal(nudgeMsg.source.kind, FOCUS_SOURCE_KIND);
     assert.equal(nudgeMsg.source.layer, 'nudge');
     assert.doesNotMatch(nudgeMsg.content[0].text, /%/, 'nudge must never display window percentage');
@@ -402,17 +402,17 @@ test('unconverted nudge fires once per span, not again on growth or new requests
     session.append('assistant/message', assistantToolCallMsg(1, 2, [{ id: 'r2', name: 'read', args: { file_path: 'small.txt' } }]), { surfaceOp: 'append' });
     session.append('tool/result', toolResultMsg(1, 2, 'r2', 'B'.repeat(3000)), { surfaceOp: 'append' });
     const d2 = await h.runPreStep(agent, [], { turn: 1, step: 3 });
-    assert.equal(d2.messages.length, 0, 'must not spam repeat nudge before half-threshold growth');
+    assert.equal(d2.messages.filter(message => message.source?.layer === 'nudge').length, 0, 'must not spam repeat nudge before half-threshold growth');
 
     // Even crossing the previous repeat threshold should be quiet.
     session.append('assistant/message', assistantToolCallMsg(1, 3, [{ id: 'r3', name: 'read', args: { file_path: 'more.txt' } }]), { surfaceOp: 'append' });
     session.append('tool/result', toolResultMsg(1, 3, 'r3', 'C'.repeat(9000)), { surfaceOp: 'append' });
     const d3 = await h.runPreStep(agent, [], { turn: 1, step: 4 });
-    assert.equal(d3.messages.length, 0);
+    assert.equal(d3.messages.filter(message => message.source?.layer === 'nudge').length, 0);
     for (const turn of [2, 3]) {
       const request = userMsg('Continue');
       const decision = await h.runPreStep(agent, [request], { turn, step: 1 });
-      assert.deepEqual(decision.messages, [request]);
+      assert.equal(decision.messages.find(message => message === request), request);
     }
     const fcArgs = { key: 'search-done', supersedes: [], conclusions: point('Summarized huge, small, and more files.') };
     session.append('assistant/message', assistantToolCallMsg(1, 4, [{ id: 'fc-clean', name: FOCUS_TOOL_NAME, args: fcArgs }]), { surfaceOp: 'append' });
@@ -437,7 +437,9 @@ test('nudge counts unfinished work across turns and replay, pacing reminders unt
     append('user/message', userMsg('Inspect the first part'));
     work(1, 10000);
     const largeRequest = userMsg('u'.repeat(5000));
-    assert.deepEqual((await check(1, [largeRequest])).messages, [largeRequest], 'below the shared token threshold');
+    const firstRequest = (await check(1, [largeRequest])).messages;
+    assert.equal(firstRequest[0], largeRequest, 'below the shared token threshold');
+    assert.equal(firstRequest[1].source.layer, 'seq', 'the request carries a source index');
     session.append('turn/end', { turn: 1, reason: { kind: 'completed' } });
     session.append('turn/start', { turn: 2 });
     append('user/message', largeRequest);
@@ -445,32 +447,38 @@ test('nudge counts unfinished work across turns and replay, pacing reminders unt
     append('tool/result', toolResultMsg(2, 1, 'skill', 's'.repeat(3000)));
     const head = session.surface.nodes[0];
     work(2, 1000);
-    assert.deepEqual((await check(2)).messages, [], 'user and skill inputs count toward the shared budget');
+    const skillStep = (await check(2)).messages;
+    assert.deepEqual(skillStep.map(message => message.source?.layer), ['seq'], 'the completed assistant response receives its source seq');
     work(2, 1000);
     session = replaySession(session);
     const first = (await check(2)).messages;
-    assert.equal(first.length, 1, 'two subthreshold turns reach the threshold together');
-    assert.equal(first[0].source.layer, 'nudge');
-    assert.match(first[0].content[0].text, /context pressure is elevated\. Fold with `focus_equate` soon\./);
+    const nudge = first.find(message => message.source?.layer === 'nudge');
+    assert.ok(nudge, 'two subthreshold turns reach the threshold together');
+    assert.match(nudge.content[0].text, /context pressure is elevated\. Fold with `focus_equate` soon\./);
     assert.deepEqual((await check(2, first)).messages, first, 'do not double-inject an incoming nudge');
-    append('user/message', first[0]);
+    for (const message of first) append('user/message', message);
     work(2, 6000);
     append('user/message', userMsg('Continue'));
     work(3, 3999);
     session = replaySession(session);
-    assert.deepEqual((await check(3)).messages, [], 'replay remembers previous nudge and cross-turn growth');
+    const replayIndex = (await check(3)).messages;
+    assert.deepEqual(replayIndex.map(message => message.source?.layer), ['seq'], 'replay emits one source index, not another nudge');
+    for (const message of replayIndex) append('user/message', message);
     work(3, 1);
     const repeat = (await check(3)).messages;
-    assert.equal(repeat.length, 0, 'no repeat at half a threshold of new work');
+    assert.deepEqual(repeat.map(message => message.source?.layer), ['seq'], 'no repeated nudge at half a threshold of new work');
+    for (const message of repeat) append('user/message', message);
     appendCheckpoint(session, 'across-turns', { key: 'both-parts', supersedes: [], conclusions: point('Both parts checked.') });
     assert.deepEqual((await check(3)).messages, [], 'successful fold starts a fresh reminder interval');
     const [conclusion] = focusEvents(session, 'equivalence');
     assert.deepEqual(session.surface.nodes, [head, conclusion.seq], 'the whole skill batch folds with earlier work, continue and both nudges');
     session = replaySession(session);
     work(4, 19000);
-    assert.deepEqual((await check(4)).messages, [], 'pre-fold work and nudges stay out after resume');
+    const postFoldIndex = (await check(4)).messages;
+    assert.deepEqual(postFoldIndex.map(message => message.source?.layer), ['seq'], 'pre-fold work and nudges stay out after resume');
+    for (const message of postFoldIndex) append('user/message', message);
     work(4, 1000);
-    assert.equal((await check(4)).messages[0]?.source.layer, 'nudge');
+    assert.ok((await check(4)).messages.some(message => message.source?.layer === 'nudge'));
   } finally {
     h.cleanup();
   }
@@ -558,7 +566,7 @@ test('active compaction lock avoidance, stale pre-seed lock handling, and strict
     appendSurface(grandchild.session, 'user/message', userMsg('Inspect the nested task.'));
     appendSurface(grandchild.session, 'assistant/message', assistantToolCallMsg(1, 1, [{ id: 'nested-read', name: 'read', args: {} }]));
     appendSurface(grandchild.session, 'tool/result', toolResultMsg(1, 1, 'nested-read', 'x'.repeat(20000)));
-    assert.equal((await h.runPreStep(grandchild)).messages[0]?.source?.layer, 'nudge');
+    assert.ok((await h.runPreStep(grandchild)).messages.some(message => message.source?.layer === 'nudge'));
     assert.throws(() => tool.execute({ key: 'k', supersedes: [], conclusions: point('v') }, { agent: otherAgent }), /not enabled/);
 
     const section = h.sections[0];
@@ -630,7 +638,7 @@ test('active compaction lock avoidance, stale pre-seed lock handling, and strict
     thirdSession.append('assistant/message', assistantToolCallMsg(1, 1, [{ id: 't-read', name: 'read', args: { file_path: 'big.txt' } }]), { surfaceOp: 'append' });
     thirdSession.append('tool/result', toolResultMsg(1, 1, 't-read', 'W'.repeat(20000)), { surfaceOp: 'append' });
     const thirdDecision = await h.runPreStep(thirdAgent, [], { turn: 1, step: 2 });
-    assert.equal(thirdDecision.messages.length, 1, 'non-main top-level session receives focus nudge when allSessions is true');
+    assert.equal(thirdDecision.messages.filter(message => message.source?.layer === 'nudge').length, 1, 'non-main top-level session receives focus nudge when allSessions is true');
 
     // Turning allSessions back off immediately restores LP main-session-only isolation
     assert.equal((await h.saveFocusConfig({ allSessions: false })).result.ok, true);
@@ -1101,7 +1109,9 @@ test('a changed definition keeps both meanings in order until a later layer expl
   assert.deepEqual(focusEvents(restored, 'equivalence').map(e => e.data.source.key), [first.key, second.key, current.key]);
   await h.runPreStep(agent, pressure);
   const [survivor] = focusEvents(restored, 'equivalence');
-  assert.deepEqual(restored.surface.nodes, [head, survivor.seq]);
+  const marker = restored.surface.nodes[1];
+  assert.equal(restored.eventAt(marker).data.source?.layer, 'covered');
+  assert.deepEqual(restored.surface.nodes, [head, marker, survivor.seq]);
   assertLayer(survivor, current);
   assert.deepEqual(restored.eventAt(a.seq), a);
   assert.deepEqual(restored.eventAt(b.seq), b);
@@ -1121,7 +1131,7 @@ test('older tool receipts and conclusion sources are ordinary context, not equiv
   const request = userMsg('x'.repeat(32000));
   const { messages } = await h.runPreStep(agent, [request]);
   assert.deepEqual(restored.surface.nodes, original, 'old calls do not materialize on replay');
-  assert.deepEqual(messages.map(m => m.source.layer), [undefined, 'pressure'], 'pressure takes priority even before the first fold');
+  assert.deepEqual(messages.map(m => m.source.layer), [undefined, 'seq', 'pressure'], 'pressure takes priority even before the first fold');
   const args = { key: 'observations', supersedes: [], experience: point('Use the trace to distinguish attempts from success.') };
   appendCheckpoint(restored, 'observations', args);
   await h.runPreStep(agent);
@@ -1140,7 +1150,7 @@ test('invalid equivalence sources do not reset the work meter, trigger pressure 
   const before = session.surface.nodes;
   const input = userMsg('x'.repeat(32000));
   const { messages } = await check([input]);
-  assert.deepEqual(messages.map(m => m.source.layer), [undefined, 'pressure']);
+  assert.deepEqual(messages.map(m => m.source.layer), [undefined, 'seq', 'pressure']);
   assert.deepEqual(session.surface.nodes, before);
   const args = layer('verified', 'A valid replacement.');
   await applyLayer(args);
@@ -1178,6 +1188,48 @@ test('idle and pressure remove only explicitly superseded layers, preserving ful
   }
 });
 
+test('large discard migrates exact grouped messages to an in-place source anchor and Focus reads them later', async t => {
+  const { h, session, check } = fixture(t, { idleMinutes: 5 });
+  seedBaseLayer(session);
+  const originalUser = appendSurface(session, 'user/message', userMsg('The approved scene list must remain exact.', { kind: 'dsh-lpipe-memory', form: 'context' }));
+  const originalAssistant = session.append('assistant/message', assistantTextMsg(1, 1, 'Keep the eight scenes and their order.'), { surfaceOp: 'append' });
+  const first = { context: 'Theme planning continues.', outstanding: [], verbatim: [
+    { note: 'approved theme proposal', seq: [originalUser.seq, originalAssistant.seq] },
+  ] };
+  appendCheckpoint(session, 'verbatim-first', first);
+  await check();
+  const firstLayer = focusEvents(session, 'equivalence')[0];
+  assert.match(textOf(firstLayer), /approved theme proposal/);
+  assert.ok(textOf(firstLayer).includes('Keep the eight scenes and their order.'));
+
+  appendCheckpoint(session, 'later-topic', { context: 'A separate topic is active.', outstanding: [], supersedes: ['f1'] });
+  await check();
+  h.setNow(h.getNow() + 6 * 60_000);
+  await check();
+  const anchorSeq = session.surface.nodes.find(seq => session.eventAt(seq).data.source?.layer === 'anchors');
+  assert.ok(Number.isSafeInteger(anchorSeq));
+  assert.ok(session.surface.nodes.indexOf(anchorSeq) < session.surface.nodes.indexOf(focusEvents(session, 'equivalence').at(-1).seq),
+    'the anchor stays at the old layer position');
+  const anchor = session.eventAt(anchorSeq);
+  assert.match(textOf(anchor), /f1-v1/);
+  assert.match(textOf(anchor), /seq \[/);
+  assert.doesNotMatch(textOf(anchor), /The approved scene list must remain exact/);
+
+  const readTool = h.registeredTools.get('focus_read').tool;
+  const restored = replaySession(session);
+  const reader = h.registeredTools.get('focus_read').tool;
+  const result = await reader.execute({ seq: [originalUser.seq, originalAssistant.seq] }, { agent: { id: restored.id, session: restored } });
+  assert.ok(result.text.includes('The approved scene list must remain exact.'));
+  assert.ok(result.text.includes('Keep the eight scenes and their order.'));
+  assert.ok(readTool);
+
+  appendCheckpoint(restored, 'retire-quote', { context: 'The quote is no longer active.', outstanding: [], supersedes: ['f1-v1'] });
+  await h.runPreStep({ id: restored.id, session: restored });
+  const retired = collectFocusHistory(restored.snapshotEvents());
+  assert.ok(retired.retired.has('f1-v1'));
+  assert.ok((await reader.execute({ seq: [originalUser.seq] }, { agent: { id: restored.id, session: restored } })).text.includes('The approved scene list must remain exact.'));
+});
+
 test('low-space notices do not evict or truncate valid layers and are deduplicated on input and replay', async t => {
   const { h, session, check, applyLayer } = fixture(t, testPressure);
   const [head] = seedBaseLayer(session);
@@ -1202,9 +1254,9 @@ test('low-space notices do not evict or truncate valid layers and are deduplicat
 
 test('the public tool requires context and a complete outstanding snapshot', t => {
   const { h } = fixture(t);
-  assert.deepEqual([...h.registeredTools.keys()], ['focus_equate']);
+  assert.deepEqual([...h.registeredTools.keys()], ['focus_equate', 'focus_read']);
   const parameters = h.registeredTools.get(FOCUS_TOOL_NAME).tool.parameters;
-  assert.deepEqual(Object.keys(parameters.properties), ['outstanding', 'context', 'images', 'supersedes']);
+  assert.deepEqual(Object.keys(parameters.properties), ['outstanding', 'context', 'verbatim', 'images', 'supersedes']);
   assert.deepEqual(parameters.required, ['outstanding', 'context']);
   for (const extra of [{ context: '' }, { context: '\n\t' }, { context: 'bad\x00char' }, { key: 'old' }, { next: [] }, { objective: 'obsolete' },
     { outstanding: [null] }, { outstanding: [' '] }, { outstanding: 'ship' }, { supersedes: null }, { supersedes: [12] }, { supersedes: ['missing'] },
@@ -1297,14 +1349,17 @@ test('chat, tool and incoming images still trigger pressure without issuing labe
   appendSurface(session, 'tool/result', result);
   const incoming = withPhotos(userMsg('compare'), 'c', 'd');
   const decision = await check([incoming]);
-  assert.equal(decision.messages.length, 2);
-  const [original, reminder] = decision.messages;
+  assert.equal(decision.messages.filter(message => message.source?.layer === 'pressure').length, 1);
+   const original = decision.messages.find(message => message === incoming);
+   const reminder = decision.messages.find(message => message.source?.layer === 'pressure');
   assert.equal(original, incoming);
   assert.equal(reminder.source.reason, 'image');
   assert.equal(reminder.source.level, 'critical');
   assert.deepEqual((await check(decision.messages)).messages, decision.messages);
   for (const msg of decision.messages) appendSurface(session, 'user/message', msg);
-  assert.deepEqual((await check()).messages, []);
+   const index = (await check()).messages;
+   assert.ok(index.every(message => message.source?.layer !== 'nudge'));
+   for (const message of index) appendSurface(session, 'user/message', message);
   const restored = replaySession(session);
   assert.deepEqual((await h.runPreStep({ session: restored })).messages, []);
   const { catalog } = collectFocusHistory(restored.snapshotEvents());

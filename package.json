@@ -1,6 +1,6 @@
 {
   "name": "dsh-life-pipline",
-  "version": "1.0.23",
+  "version": "1.0.24",
   "workspaces": [
     "components/dsh-life-core",
     "components/dsh-lpipe-bili",
@@ -66,7 +66,7 @@
     "dsh-lpipe-wake": "^0.2.19",
     "dsh-lpipe-memory": "^2.1.4",
     "dsh-lpipe-tone": "^1.0.1",
-    "dsh-lpipe-focus": "^5.1.2"
+    "dsh-lpipe-focus": "^5.2.0"
   },
   "devDependencies": {
     "@deepseek-ai/dsh-tools": "0.3.0-rc.1"

@@ -6,6 +6,7 @@ import { focusRoot, loadConfig, saveConfig } from './config.mjs';
 import { createFocusRpcHandler, registerFocusRpc } from './rpc.mjs';
 import { FOCUS_PROMPT_ORDER, FOCUS_PROMPT_SECTION_NAME, FOCUS_SYSTEM_PROMPT } from './prompt.mjs';
 import { createFocusEquateTool, FOCUS_TOOL_NAME } from './tools.mjs';
+import { createFocusReadTool, READ_TOOL_NAME } from './sources.mjs';
 import { createPreStepHandler, preflightFold } from './surface.mjs';
 
 export const name = 'dsh-lpipe-focus';
@@ -45,15 +46,16 @@ export function apply(ctx, options = {}, internals = {}) {
     });
   });
   const allowed = options.allowed ?? createFocusSessionGate(root, agent => rootOf?.(agent));
+  const names = [FOCUS_TOOL_NAME, READ_TOOL_NAME];
   const focusEnabled = agent => {
     const registry = toolRegistrar?.registry;
-    if (!registry?.get(FOCUS_TOOL_NAME)) return false;
+    if (!names.every(name => registry?.get(name))) return false;
     const enabled = allowed(agent);
     try {
-      if (Boolean(registry.get(FOCUS_TOOL_NAME, agent)) !== enabled) {
-        registry.set(agent, enabled ? [FOCUS_TOOL_NAME] : []);
+      if (names.some(name => Boolean(registry.get(name, agent)) !== enabled)) {
+        registry.set(agent, enabled ? names : []);
       }
-      return enabled && Boolean(registry.get(FOCUS_TOOL_NAME, agent));
+      return enabled && names.every(name => registry.get(name, agent));
     } catch {
       return false;
     }
@@ -97,6 +99,7 @@ export function apply(ctx, options = {}, internals = {}) {
       toolRegistrar = registrar;
       try {
         registerFocusTool(registrar, tool, allowed);
+        registerFocusTool(registrar, createFocusReadTool(), allowed);
       } catch (error) {
         if (toolRegistrar === registrar) toolRegistrar = undefined;
         registrar.dispose();
