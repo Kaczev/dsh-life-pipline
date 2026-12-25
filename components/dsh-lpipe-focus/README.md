@@ -4,14 +4,14 @@
 
 ## 中文
 
-长对话里，模型可以把不再需要逐字保留的内容整理成等效层，跨话题保留经历、兴趣、决定、依据和结果。每次折叠都会完整更新尚未兑现的用户请求与承诺；管线还会自动附上一段有界的近期公开对话原文，并在下次折叠时更新它。DSH 会保留完整原始聊天记录。
+模型用更短的等效层替代长对话中的一段历史，让后续理解、回应和行动有据可依。深入一个项目时，模型保留判断依据和验证范围；几个话题并行时，模型也要顾及暂时搁置的经历与约定。每次折叠都完整更新尚未兑现的请求和承诺。DSH 保留原始聊天记录。
 
 ### 开启聚焦
 
 1. 在 DSH 的插件管理器安装并启用 `dsh-lpipe-focus`，或在整套生命管线里启用聚焦管线。绑定 LP 主对话后，默认覆盖这条对话及其子智能体。[安装与绑定指南](https://github.com/Kaczev/dsh-life-pipline#安装与绑定主对话)
 2. 打开 **Lpipe 设置 → 聚焦管线**。打开 **所有顶层对话生效** 可以让其他对话也使用聚焦。关闭 **包含子智能体** 可以单独停用子智能体里的聚焦功能。两个开关都会立即保存。
 
-按平常的方式和模型对话即可。模型会在积累了大量不再需要原文的内容或上下文空间紧张时考虑整理。较早的等效层仍可恢复；新折叠要求完整提交当前未完成事项，近期公开对话由管线保留。需要逐字保留的内容可以提前告诉模型。
+当大量历史可以简写或上下文、图片空间紧张时，模型会考虑折叠。新折叠不再自动附上近期对话。原话重要时，可以请模型把它写进等效层。旧会话仍可恢复。
 
 ### 保留参考图
 
@@ -33,14 +33,14 @@ Imagen 1.4 起可以独立使用同一套引用。聚焦不再为新图片编号
 
 ## English
 
-Focus preserves continuity across topics in long conversations, including interests, decisions, evidence and results. Each fold supplies a complete snapshot of open user requests and commitments. Focus retains one bounded excerpt of recent public dialogue and updates it at the next fold. DSH keeps the full original conversation history.
+Focus replaces history with a shorter account that preserves how each thread informs later responses and actions. The model keeps the basis and scope of project findings and carries forward relevant experiences across topics. Each fold updates all open requests and commitments. DSH keeps the original history.
 
 ### Turn on Focus
 
 1. Install and enable `dsh-lpipe-focus` in the DSH Plugin Manager, or enable Focus if you installed the Life Pipeline bundle. After you bind an LP main conversation, Focus applies there and to its subagents by default. [Installation and binding guide](https://github.com/Kaczev/dsh-life-pipline#install-and-bind-the-main-conversation)
 2. Open **Lpipe 设置 → 聚焦管线**. Turn on **所有顶层对话生效** to include your other top-level conversations. Turn off **包含子智能体** to exclude subagents. Both switches save immediately.
 
-The model considers folding when it no longer needs a substantial amount of text verbatim or context space runs low. Older summaries still work. Each new fold supplies a complete open-work snapshot, while Focus preserves recent public dialogue automatically. Ask the model to keep exact wording when it matters.
+The model considers folding when substantial history can be shortened or context or image pressure rises. New folds no longer append recent dialogue automatically. Ask the model to quote exact wording when it matters. Older layers still work.
 
 ### Keeping reference images
 

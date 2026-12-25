@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
 export const FOCUS_SOURCE_KIND = 'dsh-lpipe-focus';
+// Replay only: 5.0.0 stored excerpts in receipts and materialized layers.
 export const MAX_RECENT_DIALOGUE_CHARS = 2048;
 
 const escapeClosingTag = (text, tagName) =>
@@ -66,8 +67,9 @@ export function buildFocusLayerMessage(args, now = Date.now()) {
 export function buildPressureMessage(state) {
   const critical = state.level === 'critical';
   const subject = state.reason === 'both' ? 'context and image' : state.reason;
+  const action = critical ? 'Call `focus_equate` before other work.' : 'Fold with `focus_equate` soon.';
   return createFocusUserMessage({
-    text: `<system-reminder>\nFocus reminder: ${subject} pressure is ${state.level}.\n</system-reminder>`,
+    text: `<system-reminder>\nFocus reminder: ${subject} pressure is ${state.level}. ${action}\n</system-reminder>`,
     source: {
       ...state,
       kind: FOCUS_SOURCE_KIND,

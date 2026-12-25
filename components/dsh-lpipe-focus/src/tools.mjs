@@ -264,6 +264,8 @@ export function collectFocusHistory(events, beforeSeq = Infinity, session) {
         const prior = layersByKey.get(layer.key);
         if (prior) {
           const { todos, images, next, ...materialized } = prior;
+          // Historical 5.0.0 folds could retire a prior excerpt without changing the account.
+          if (!layer.recentDialogue) delete materialized.recentDialogue;
           if (!isDeepStrictEqual(materialized, layer)) break;
         }
         layersByKey.set(layer.key, layer);
@@ -282,18 +284,18 @@ export function createFocusEquateTool({ onDiagnostic = () => {}, services = () =
   return {
     name: FOCUS_TOOL_NAME,
     description: [
-      'Replace the conversation since the last fold. Call alone after other tools return.',
-      'Recent dialogue is excerpted automatically. Earlier layers remain unless superseded.',
+      'Replace the conversation since the last fold with a self-contained account and selected images. Call alone after other tools return.',
+      'Earlier layers remain unless superseded.',
     ].join('\n\n'),
     parameters: {
       type: 'object', additionalProperties: false, required: ['context', 'outstanding'],
       properties: {
         context: { type: 'string', pattern: '\\S',
-          description: 'Facts, interests, reasons, constraints, and outcomes needed to resume each thread. Distinguish proposals, decisions, attempts, and verified results.' },
+          description: 'The facts, experiences, reasoning, constraints, and outcomes needed to preserve each thread without the replaced history. Distinguish proposals from decisions and attempts from verified results.' },
         images: { type: 'array', uniqueItems: true, items: { type: 'string' },
-          description: 'Images to keep visible by attachment ID or unique SHA-256 prefix (8+ hex digits). Omit to keep the selection. Pass [] to clear it.' },
+          description: 'Images to keep visible by attachment ID or unique SHA-256 prefix (8+ hex digits). Omit to keep the selection; use [] to clear it.' },
         outstanding: { type: 'array', items: { type: 'string', pattern: '\\S' },
-          description: 'The complete list of open user requests and commitments across topics, including paused items. Preserve timing, conditions, and who acts; pass [] if none remain.' },
+          description: 'All open user requests and commitments across threads, including those on hold. Preserve timing, conditions, and who acts. Use [] if none.' },
         supersedes: { type: 'array',
           items: { type: 'string', pattern: KEY_PATTERN, maxLength: MAX_KEY_LENGTH },
           description: 'IDs of earlier layers fully replaced by this account.' },
@@ -307,14 +309,10 @@ export function createFocusEquateTool({ onDiagnostic = () => {}, services = () =
         properties: {
           summary: { type: 'string' }, key: { type: 'string' },
           imageIds: { type: 'array', items: { type: 'string' } },
-          recentDialogue: { type: 'string' },
         },
       },
       render: (_args, value) => [{ type: 'text', text: value.summary }],
-      presentationMeta: (_args, value) => ({
-        ...(value.imageIds ? { imageIds: value.imageIds } : {}),
-        ...(value.recentDialogue ? { recentDialogue: value.recentDialogue } : {}),
-      }),
+      presentationMeta: (_args, value) => value.imageIds ? { imageIds: value.imageIds } : {},
     },
     async execute(args, exec) {
       const session = exec?.agent?.session;
@@ -338,8 +336,7 @@ export function createFocusEquateTool({ onDiagnostic = () => {}, services = () =
         if (layer.images) layer.images = history.catalog.selection(layer.images);
         const ids = layer.images ?? history.currentImages;
         await verifySelection(ids, history.catalog, runtime.attachments, exec?.signal);
-        const fold = session?.surface ? preflight?.(session, layer, history, runtime) : undefined;
-        if (fold?.recentDialogue) layer.recentDialogue = fold.recentDialogue;
+        if (session?.surface) preflight?.(session, layer, history, runtime);
       } catch (error) {
         exec?.signal?.throwIfAborted();
         throw new FocusToolArgsError(error.message);
@@ -349,7 +346,6 @@ export function createFocusEquateTool({ onDiagnostic = () => {}, services = () =
         key,
         summary: `Recorded equivalence layer [${key}].`,
         ...(layer.images && { imageIds: layer.images }),
-        ...(layer.recentDialogue && { recentDialogue: layer.recentDialogue }),
       };
     },
   };

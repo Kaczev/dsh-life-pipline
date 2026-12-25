@@ -18,10 +18,12 @@ const trace = (seq, id, args) => ({ seq, type: 'tool/call', data: { turn: 1, ste
 test('context and a complete outstanding snapshot are required; replay still accepts older calls', async () => {
   const tool = createFocusEquateTool();
   assert.match(FOCUS_SYSTEM_PROMPT, /substantial history .*context or image pressure reminder/);
-  assert.match(FOCUS_SYSTEM_PROMPT, /At critical pressure, fold before continuing other work/);
+  assert.match(FOCUS_SYSTEM_PROMPT, /At critical pressure, fold before other work/);
   assert.match(FOCUS_SYSTEM_PROMPT, /within their original scope unless new evidence changes them/);
-  assert.match(FOCUS_SYSTEM_PROMPT, /continuity across topics/);
-  assert.match(tool.description, /Recent dialogue is excerpted automatically/);
+  assert.match(FOCUS_SYSTEM_PROMPT, /understanding, responses, and actions across threads/);
+  assert.match(tool.description, /self-contained account/);
+  assert.match(tool.parameters.properties.context.description, /experiences, reasoning, constraints/);
+  assert.ok(!Object.hasOwn(tool.output.schema.properties, 'recentDialogue'));
   assert.deepEqual(tool.parameters.required, ['context', 'outstanding']);
   assert.equal(tool.parameters.additionalProperties, false);
   assert.deepEqual(Object.keys(tool.parameters.properties), ['context', 'images', 'outstanding', 'supersedes']);
@@ -32,6 +34,17 @@ test('context and a complete outstanding snapshot are required; replay still acc
     await assert.rejects(tool.execute({ context: 'Done.', outstanding: [], ...extra }), { code: 'INVALID_ARGS' });
   }
   assert.deepEqual([...collectFocusHistory([call(0, 'old', { context: 'Old call.' }), receipt(1, 'old')]).keys], ['f1']);
+});
+
+test('legacy receipt and retired excerpt both preserve the original fold boundary', () => {
+  const args = { context: 'Verified on desktop.', outstanding: [] };
+  const recentDialogue = 'User: Desktop only.';
+  const layer = { key: 'f1', context: args.context, supersedes: [] };
+  const history = collectFocusHistory([call(0, 'old', args), receipt(1, 'old', { meta: { recentDialogue } }),
+    stored(2, { ...layer, recentDialogue }), stored(3, layer), stored(4, { ...layer, context: 'Changed.' })]);
+  assert.equal(history.sources.get(2).recentDialogue, recentDialogue);
+  assert.deepEqual(history.sources.get(3), layer);
+  assert.equal(history.sources.has(4), false);
 });
 
 test('failed calls cannot clear requests or reserve IDs; each new call supplies its full snapshot', async () => {

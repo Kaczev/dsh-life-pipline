@@ -451,7 +451,7 @@ test('nudge counts unfinished work across turns and replay, pacing reminders unt
     const first = (await check(2)).messages;
     assert.equal(first.length, 1, 'two subthreshold turns reach the threshold together');
     assert.equal(first[0].source.layer, 'nudge');
-    assert.match(first[0].content[0].text, /Focus reminder: context pressure is elevated\./);
+    assert.match(first[0].content[0].text, /context pressure is elevated\. Fold with `focus_equate` soon\./);
     assert.deepEqual((await check(2, first)).messages, first, 'do not double-inject an incoming nudge');
     append('user/message', first[0]);
     work(2, 6000);
@@ -789,7 +789,7 @@ test('complete tail folds across turns, chat, host updates, skill and parallel r
   assert.equal(focusEvents(restored, 'objective').length, 0, 'an omitted next is never inferred or carried');
 });
 
-test('new folds attach a bounded verbatim dialogue excerpt and restore it from receipt metadata', async t => {
+test('a project fold preserves supplied evidence and paused commitments without copying dialogue', async t => {
   const { h, session, agent, check } = fixture(t);
   seedBaseLayer(session);
   appendSurface(session, 'user/message', userMsg('Long old note. '.repeat(700)));
@@ -797,25 +797,24 @@ test('new folds attach a bounded verbatim dialogue excerpt and restore it from r
   appendSurface(session, 'user/message', userMsg('We will celebrate together at midnight. Wait until Kaz chooses the video model before making anything.'));
   appendSurface(session, 'assistant/message', assistantTextMsg(1, 2, 'I will wait for Kaz to choose the video model, then we can make it together.'));
   appendSurface(session, 'user/message', userMsg('wake-only-marker', { kind: 'dsh-lpipe-wake', form: 'notice' }));
-  const args = { context: 'The celebration and project remain meaningful across topics.', outstanding: ['Wait for Kaz to choose the video model before making the wallpaper.'] };
+  const args = { context: 'Desktop registry rejected maxLength. Unit tests passed; live reload is unverified. Celebrate together at midnight.', outstanding: ['Verify the live tool.', 'Wait for Kaz to choose the video model before making the wallpaper.'] };
   const id = `recent-${session.seq}`;
   const step = session.seq;
   appendSurface(session, 'assistant/message', assistantToolCallMsg(1, step, [{ id, name: FOCUS_TOOL_NAME, args }]));
   const tool = h.registeredTools.get(FOCUS_TOOL_NAME).tool;
   const receipt = await tool.execute(args, { agent });
-  assert.ok(receipt.recentDialogue.length <= 2048);
-  assert.match(receipt.recentDialogue, /User: We will celebrate together at midnight/);
-  assert.match(receipt.recentDialogue, /Assistant: I will wait for Kaz to choose the video model/);
-  assert.doesNotMatch(receipt.recentDialogue, /Long old note|wake-only-marker/);
+  assert.ok(!Object.hasOwn(receipt, 'recentDialogue'));
   const result = toolResultMsg(1, step, id, receipt.summary);
   result.meta = tool.output.presentationMeta(args, receipt);
   appendSurface(session, 'tool/result', result);
   await check();
   const [folded] = focusEvents(session, 'equivalence');
-  assert.equal(folded.data.source.recentDialogue, receipt.recentDialogue);
-  assert.match(textOf(folded), /<recent-dialogue source="session">/);
+  assert.deepEqual(result.meta, {});
+  assert.equal(folded.data.source.context, args.context);
+  assert.doesNotMatch(textOf(folded), /recent-dialogue|Long old note|I will wait|wake-only-marker/);
   const restored = replaySession(session);
-  assert.equal(focusEvents(restored, 'equivalence')[0].data.source.recentDialogue, receipt.recentDialogue);
+  assert.equal(focusEvents(restored, 'equivalence')[0].data.source.context, args.context);
+  assert.deepEqual(focusEvents(restored, 'outstanding')[0].data.source.entries.map(e => e.content), args.outstanding);
 
   appendRead(restored, `later-read-${restored.seq}`, 'Earlier tool output. '.repeat(2000));
   appendSurface(restored, 'user/message', userMsg('A later turn still belongs to this conversation.'));
@@ -829,9 +828,9 @@ test('new folds attach a bounded verbatim dialogue excerpt and restore it from r
   appendSurface(restored, 'tool/result', nextResult);
   await h.runPreStep({ id: restored.id, session: restored });
   const layers = focusEvents(restored, 'equivalence');
-  assert.equal(layers.filter(event => event.data.source.recentDialogue).length, 1);
-  assert.match(layers.at(-1).data.source.recentDialogue, /A later turn still belongs to this conversation/);
-  assert.doesNotMatch(textOf(layers[0]), /<recent-dialogue/);
+  assert.deepEqual(layers.map(event => event.data.source.context), [args.context, nextArgs.context]);
+  assert.equal(focusEvents(restored, 'outstanding').length, 0);
+  for (const event of layers) assert.doesNotMatch(textOf(event), /recent-dialogue|A later turn/);
 });
 
 test('todo checkpoint keeps its surface range when newer surface context follows it', async t => {
@@ -1086,7 +1085,9 @@ test('a changed definition keeps both meanings in order until a later layer expl
   assertLayer(a, first);
   assertLayer(b, second);
   const pressure = [userMsg('x'.repeat(32000))];
-  assert.equal((await check(pressure)).messages.at(-1).source.layer, 'pressure');
+  const reminder = (await check(pressure)).messages.at(-1);
+  assert.equal(reminder.source.layer, 'pressure');
+  assert.match(reminder.content[0].text, /Call `focus_equate` before other work/);
   assert.deepEqual(session.surface.nodes, [head, a.seq, b.seq]);
 
   const restored = replaySession(session);
