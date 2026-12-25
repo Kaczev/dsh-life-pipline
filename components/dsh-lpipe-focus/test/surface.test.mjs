@@ -1204,8 +1204,8 @@ test('the public tool requires context and a complete outstanding snapshot', t =
   const { h } = fixture(t);
   assert.deepEqual([...h.registeredTools.keys()], ['focus_equate']);
   const parameters = h.registeredTools.get(FOCUS_TOOL_NAME).tool.parameters;
-  assert.deepEqual(Object.keys(parameters.properties), ['context', 'images', 'outstanding', 'supersedes']);
-  assert.deepEqual(parameters.required, ['context', 'outstanding']);
+  assert.deepEqual(Object.keys(parameters.properties), ['outstanding', 'context', 'images', 'supersedes']);
+  assert.deepEqual(parameters.required, ['outstanding', 'context']);
   for (const extra of [{ context: '' }, { context: '\n\t' }, { context: 'bad\x00char' }, { key: 'old' }, { next: [] }, { objective: 'obsolete' },
     { outstanding: [null] }, { outstanding: [' '] }, { outstanding: 'ship' }, { supersedes: null }, { supersedes: [12] }, { supersedes: ['missing'] },
   ]) assert.throws(() => validateFocusEquateArgs({ context: 'Checked.', outstanding: [], ...extra }), FocusToolArgsError);

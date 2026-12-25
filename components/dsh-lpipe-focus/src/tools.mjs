@@ -288,14 +288,14 @@ export function createFocusEquateTool({ onDiagnostic = () => {}, services = () =
       'Earlier layers remain unless superseded.',
     ].join('\n\n'),
     parameters: {
-      type: 'object', additionalProperties: false, required: ['context', 'outstanding'],
+      type: 'object', additionalProperties: false, required: ['outstanding', 'context'],
       properties: {
+        outstanding: { type: 'array', items: { type: 'string', pattern: '\\S' },
+          description: 'All open user requests and commitments across threads, including those on hold. Preserve timing, conditions, and who acts. Use [] if none.' },
         context: { type: 'string', pattern: '\\S',
           description: 'The facts, experiences, reasoning, constraints, and outcomes needed to preserve each thread without the replaced history. Distinguish proposals from decisions and attempts from verified results.' },
         images: { type: 'array', uniqueItems: true, items: { type: 'string' },
           description: 'Images to keep visible by attachment ID or unique SHA-256 prefix (8+ hex digits). Omit to keep the selection; use [] to clear it.' },
-        outstanding: { type: 'array', items: { type: 'string', pattern: '\\S' },
-          description: 'All open user requests and commitments across threads, including those on hold. Preserve timing, conditions, and who acts. Use [] if none.' },
         supersedes: { type: 'array',
           items: { type: 'string', pattern: KEY_PATTERN, maxLength: MAX_KEY_LENGTH },
           description: 'IDs of earlier layers fully replaced by this account.' },
