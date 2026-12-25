@@ -18,11 +18,15 @@ const trace = (seq, id, args) => ({ seq, type: 'tool/call', data: { turn: 1, ste
 test('context and a complete outstanding snapshot are required; replay still accepts older calls', async () => {
   const tool = createFocusEquateTool();
   assert.match(FOCUS_SYSTEM_PROMPT, /substantial history .*context or image pressure reminder/);
-  assert.match(FOCUS_SYSTEM_PROMPT, /At critical pressure, fold before other work/);
+  assert.match(FOCUS_SYSTEM_PROMPT, /At critical pressure, fold before continuing other work/);
   assert.match(FOCUS_SYSTEM_PROMPT, /within their original scope unless new evidence changes them/);
-  assert.match(FOCUS_SYSTEM_PROMPT, /understanding, responses, and actions across threads/);
+  assert.match(FOCUS_SYSTEM_PROMPT, /understanding, responses, and actions across topics/);
   assert.match(tool.description, /self-contained account/);
-  assert.match(tool.parameters.properties.context.description, /experiences, reasoning, constraints/);
+  assert.match(tool.description, /learned, established, and experienced across topics/);
+  assert.match(tool.description, /after work ends or attention shifts/);
+  assert.match(tool.description, /requests, proposals, decisions, attempts, and verified results/);
+  assert.match(tool.parameters.properties.context.description, /reasoning, constraints, outcomes, and their scope/);
+  assert.match(tool.parameters.properties.outstanding.description, /paused or conditional/);
   assert.ok(!Object.hasOwn(tool.output.schema.properties, 'recentDialogue'));
   assert.deepEqual(tool.parameters.required, ['outstanding', 'context']);
   assert.equal(tool.parameters.additionalProperties, false);
@@ -34,6 +38,28 @@ test('context and a complete outstanding snapshot are required; replay still acc
     await assert.rejects(tool.execute({ context: 'Done.', outstanding: [], ...extra }), { code: 'INVALID_ARGS' });
   }
   assert.deepEqual([...collectFocusHistory([call(0, 'old', { context: 'Old call.' }), receipt(1, 'old')]).keys], ['f1']);
+});
+
+test('new snapshots retire delivered work without losing practices or lessons in earlier layers', () => {
+  const practice = 'Use staged imports. A direct import duplicated rows on retry. Verified on desktop only.';
+  const agreement = 'Wait for both reviewers to select a format together before exporting.';
+  const events = [];
+  function fold(id, args) {
+    const seq = events.length;
+    events.push(call(seq, id, args), receipt(seq + 1, id));
+    const { layer } = collectFocusHistory(events).checkpoints.get(seq);
+    events.push(stored(seq + 2, layer));
+  }
+  fold('initial', { context: practice, outstanding: ['Deliver the report.', agreement] });
+  fold('legacy', { context: 'Report delivered.' });
+  assert.equal(collectFocusHistory(events).currentTodos.length, 2);
+  fold('switch', { context: 'Unrelated design review paused.', outstanding: [agreement] });
+  assert.deepEqual(collectFocusHistory(events).currentTodos, point(agreement));
+  fold('done', { context: 'Both reviewers agreed and received the export.', outstanding: [] });
+  const replay = collectFocusHistory(JSON.parse(JSON.stringify(events)));
+  assert.deepEqual(replay.currentTodos, []);
+  assert.equal(replay.sources.size, 4);
+  assert.equal(replay.sources.get(2).context, practice);
 });
 
 test('legacy receipt and retired excerpt both preserve the original fold boundary', () => {

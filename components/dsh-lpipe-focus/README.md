@@ -4,7 +4,7 @@
 
 ## 中文
 
-模型用更短的等效层替代长对话中的一段历史，让后续理解、回应和行动有据可依。深入一个项目时，模型保留判断依据和验证范围；几个话题并行时，模型也要顾及暂时搁置的经历与约定。每次折叠都完整更新尚未兑现的请求和承诺。DSH 保留原始聊天记录。
+模型用更短的等效层替代一段对话。即使工作已经结束或话题发生变化，模型也应保留仍会影响理解、回应和行动的经验、共同经历与既定做法，并说明判断依据和验证范围。每次折叠时，模型都要完整列出尚未兑现的请求和承诺，包括暂缓或附带条件的事项。DSH 保留原始聊天记录。
 
 ### 开启聚焦
 
@@ -33,7 +33,7 @@ Imagen 1.4 起可以独立使用同一套引用。聚焦不再为新图片编号
 
 ## English
 
-Focus replaces history with a shorter account that preserves how each thread informs later responses and actions. The model keeps the basis and scope of project findings and carries forward relevant experiences across topics. Each fold updates all open requests and commitments. DSH keeps the original history.
+Focus replaces part of a conversation with a shorter account. Even after work ends or the topic changes, the model should retain lessons, shared experiences and established practices that still inform its understanding, responses and actions, along with the evidence and scope of verified results. Each fold lists all open requests and commitments, including paused or conditional ones. DSH keeps the original history.
 
 ### Turn on Focus
 

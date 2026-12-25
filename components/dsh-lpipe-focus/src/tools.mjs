@@ -284,18 +284,19 @@ export function createFocusEquateTool({ onDiagnostic = () => {}, services = () =
   return {
     name: FOCUS_TOOL_NAME,
     description: [
-      'Replace the conversation since the last fold with a self-contained account and selected images. Call alone after other tools return.',
+      'Replace the conversation since the last fold with a self-contained account and selected images. Call alone after other tool calls return.',
+      'Preserve what was learned, established, and experienced across topics, including what still matters after work ends or attention shifts. Distinguish requests, proposals, decisions, attempts, and verified results.',
       'Earlier layers remain unless superseded.',
     ].join('\n\n'),
     parameters: {
       type: 'object', additionalProperties: false, required: ['outstanding', 'context'],
       properties: {
         outstanding: { type: 'array', items: { type: 'string', pattern: '\\S' },
-          description: 'All open user requests and commitments across threads, including those on hold. Preserve timing, conditions, and who acts. Use [] if none.' },
+          description: 'The complete current list of unfulfilled user requests and commitments, including paused or conditional ones. Pass [] if none remain.' },
         context: { type: 'string', pattern: '\\S',
-          description: 'The facts, experiences, reasoning, constraints, and outcomes needed to preserve each thread without the replaced history. Distinguish proposals from decisions and attempts from verified results.' },
+          description: 'The context needed to retain the meaning and effects of the replaced history, including reasoning, constraints, outcomes, and their scope.' },
         images: { type: 'array', uniqueItems: true, items: { type: 'string' },
-          description: 'Images to keep visible by attachment ID or unique SHA-256 prefix (8+ hex digits). Omit to keep the selection; use [] to clear it.' },
+          description: 'Images to keep visible by attachment ID or unique SHA-256 prefix (8+ hex digits). Omit to retain the selection; pass [] to clear it.' },
         supersedes: { type: 'array',
           items: { type: 'string', pattern: KEY_PATTERN, maxLength: MAX_KEY_LENGTH },
           description: 'IDs of earlier layers fully replaced by this account.' },
