@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { stat } from 'node:fs/promises';
 import { readSessionTitle } from './session-title.mjs';
 
 export const PIPELINE_RPC_ENDPOINT = 'dsh-life-pipline';
@@ -19,7 +20,13 @@ function isRecord(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
-/** One pure dispatcher: the settings page and `node --test` share it. */
+async function directoryAvailable(workspace, workspaces) {
+  if (workspace.defaultEnvironmentId === undefined) return await workspace.status() === 'ok';
+  const directory = workspaces.environments.mainDirectory(workspace.defaultEnvironmentId);
+  return stat(directory).then(info => info.isDirectory(), () => false);
+}
+
+/** The settings page and `node --test` share this dispatcher. */
 export function createPipelineRpcHandler({ getConfig, update, sessions, workspaces, createSession, renameSession, onMainSessionChanged = () => {} }) {
   const attempts = new Map();
   const status = () => {
@@ -43,7 +50,10 @@ export function createPipelineRpcHandler({ getConfig, update, sessions, workspac
     const input = isRecord(payload) ? payload : {};
 
     if (method === 'pipeline.workspaces') {
-      return { ok: true, value: (workspaces?.list() ?? []).map(w => ({ id: w.id, title: w.title, path: w.path })) };
+      return { ok: true, value: (workspaces?.list() ?? []).map(w => ({
+        id: w.id, title: w.title,
+        path: w.defaultEnvironmentId === undefined ? w.path : workspaces.environments.mainDirectory(w.defaultEnvironmentId),
+      })) };
     }
     if (method === 'pipeline.session.create') {
       if (!workspaces || !createSession) return failure('pipeline/unavailable', '工作区创建服务不可用。');
@@ -53,7 +63,7 @@ export function createPipelineRpcHandler({ getConfig, update, sessions, workspac
       if (!entry) {
         const workspace = workspaces.get(input.workspaceId);
         if (!workspace) return failure('pipeline/bad-request', '所选工作区已不存在，请刷新。');
-        if (await workspace.status() !== 'ok') return failure('pipeline/bad-request', '工作区目录不可用。');
+        if (!await directoryAvailable(workspace, workspaces)) return failure('pipeline/bad-request', '工作区目录不可用。');
         // Recheck after await: concurrent identical requests must share one creation.
         entry = attempts.get(input.requestId);
         if (!entry) {

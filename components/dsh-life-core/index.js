@@ -27,7 +27,16 @@ export function apply(ctx) {
     serviceCtx.effect(() => () => { workspaces = null; createSession = null; renameSession = null; });
   });
   ctx.inject(['connection'], (connectionCtx) => {
-    const handle = createPipelineRpcHandler({ getConfig: loadConfig, update: updateConfig, get sessions() { return sessions; }, workspaces: { list: () => workspaces?.list() ?? [], get: id => workspaces?.get(id) }, createSession: request => { if (!createSession) throw Error('会话服务不可用'); return createSession(request); }, renameSession: request => { if (!renameSession) throw Error('会话服务不可用'); return renameSession(request); }, onMainSessionChanged: refreshAgentToolScopes });
+    const handle = createPipelineRpcHandler({
+      getConfig: loadConfig, update: updateConfig, get sessions() { return sessions; },
+      workspaces: {
+        list: () => workspaces?.list() ?? [], get: id => workspaces?.get(id),
+        get environments() { return workspaces?.environments; },
+      },
+      createSession: request => { if (!createSession) throw Error('会话服务不可用'); return createSession(request); },
+      renameSession: request => { if (!renameSession) throw Error('会话服务不可用'); return renameSession(request); },
+      onMainSessionChanged: refreshAgentToolScopes,
+    });
     try { registerPipelineRpc(connectionCtx, handle); }
     catch (error) { log(`[life-pipline] settings bridge unavailable: ${error?.message ?? error}`); }
   });
