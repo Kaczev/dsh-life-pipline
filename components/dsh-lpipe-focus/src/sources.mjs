@@ -1,14 +1,48 @@
-// Only original, visible speech is addressable. A role alone is not proof:
-// reminders, tool output and the folded copies themselves are not sources.
-export function speech(event) {
-  if (event?.surfaceOp !== 'append') return;
+import { randomUUID } from 'node:crypto';
+
+const focusKind = 'dsh-lpipe-focus';
+
+// Historical receipts could cite user-role injections. Never accept those as
+// new references or use them to construct a notice.
+function sourceText(event, legacy) {
+  if (event?.surfaceOp !== 'append' || !Number.isSafeInteger(event.seq) || event.seq < 0) return;
   const { type, data, seq } = event;
-  const msg = type === 'user/message' ? data : type === 'assistant/message' ? data.message : null;
+  const msg = type === 'user/message' ? data : type === 'assistant/message' ? data?.message : null;
   if (!msg || !Array.isArray(msg.content)) return;
-  if (type === 'user/message' ? msg.role !== 'user' || msg.source?.kind === 'dsh-lpipe-focus'
+  if (type === 'user/message' ? msg.role !== 'user' || (legacy ? msg.source?.kind === focusKind : msg.source?.kind !== 'user')
     : msg.role !== 'assistant' || msg.source?.kind !== 'model' || data.interrupted) return;
-  const text = msg.content.filter(b => b.type === 'text' && typeof b.text === 'string').map(b => b.text).join('');
+  const text = msg.content.filter(b => b?.type === 'text' && typeof b.text === 'string').map(b => b.text).join('');
   if (text.trim()) return { seq, role: type === 'user/message' && msg.source?.kind !== 'user' ? 'context' : msg.role, text };
+}
+
+export function speech(event) {
+  return sourceText(event, false);
+}
+
+const label = message => `${message.role} #${message.seq}`;
+
+// A new user message can commit in the same step as a notice for the previous
+// one, before the notice itself. Only its explicit seqs count as announced.
+export function buildSeqNotice(events, nodes, incoming = []) {
+  const missing = new Set(nodes);
+  function announced(source, before) {
+    if (source?.kind !== focusKind || source.layer !== 'seq' || !Array.isArray(source.seqs)) return;
+    for (const n of source.seqs) if (n < before) missing.delete(n);
+  }
+  for (const msg of incoming) announced(msg.source, Infinity);
+  for (const event of events) if (event.type === 'user/message') announced(event.data?.source, event.seq);
+  const messages = [];
+  for (const event of events) {
+    if (!missing.delete(event.seq)) continue;
+    const message = speech(event);
+    if (message) messages.push(message);
+  }
+  if (!messages.length) return;
+  const text = `<system-reminder>Message seq: ${messages.map(label).join(', ')}.</system-reminder>`;
+  return Object.freeze({
+    id: randomUUID(), role: 'user', content: Object.freeze([Object.freeze({ type: 'text', text })]),
+    source: Object.freeze({ kind: focusKind, layer: 'seq', form: 'notice', summary: '聚焦 · 发言序号', seqs: messages.map(m => m.seq) }),
+  });
 }
 
 export class FocusToolArgsError extends Error {
@@ -23,7 +57,7 @@ export class FocusToolArgsError extends Error {
 
 export const seqSchema = {
   type: 'array', minItems: 1, maxItems: 16, uniqueItems: true, items: { type: 'integer', minimum: 0 },
-  description: 'Source event numbers to read in order.',
+  description: 'Source event numbers of original user or assistant messages, in reading order.',
 };
 
 export function checkSeqs(seq) {
@@ -34,11 +68,27 @@ export function checkSeqs(seq) {
   return [...seq];
 }
 
-export function resolveSpeech(events, seq, before = Infinity) {
+function invalidReference(events, n, before) {
+  const earlier = [], later = [];
+  for (const event of events) {
+    if (event.seq >= before || later.length >= 2) break;
+    const message = speech(event);
+    if (!message) continue;
+    if (event.seq < n) {
+      if (earlier.length === 2) earlier.shift();
+      earlier.push(label(message));
+    } else later.push(label(message));
+  }
+  const nearby = [...earlier, ...later];
+  const hint = nearby.length ? `Nearby speech: ${nearby.join(', ')}.` : 'Use the event numbers in Message seq notices.';
+  return new FocusToolArgsError(`#${n} is not an earlier user or assistant text message. ${hint}`);
+}
+
+export function resolveSpeech(events, seq, before = Infinity, legacy = false) {
   return seq.map(n => {
     const ev = events[n]?.seq === n ? events[n] : events.find(e => e.seq === n);
-    const message = n < before && speech(ev);
-    if (!message) throw new FocusToolArgsError(`#${n} is not an earlier user or assistant text message`);
+    const message = n < before && sourceText(ev, legacy);
+    if (!message) throw invalidReference(events, n, before);
     return message;
   });
 }

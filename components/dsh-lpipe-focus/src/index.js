@@ -6,7 +6,8 @@ import { focusRoot, loadConfig, saveConfig } from './config.mjs';
 import { createFocusRpcHandler, registerFocusRpc } from './rpc.mjs';
 import { FOCUS_PROMPT_ORDER, FOCUS_PROMPT_SECTION_NAME, FOCUS_SYSTEM_PROMPT } from './prompt.mjs';
 import { createFocusEquateTool, FOCUS_TOOL_NAME } from './tools.mjs';
-import { createFocusReadTool, READ_TOOL_NAME } from './sources.mjs';
+import { READ_TOOL_NAME } from './sources.mjs';
+import { createArchiveReadTool } from './archive.mjs';
 import { createPreStepHandler, preflightFold } from './surface.mjs';
 
 export const name = 'dsh-lpipe-focus';
@@ -81,6 +82,7 @@ export function apply(ctx, options = {}, internals = {}) {
     tokenMeter: ctx.get?.('tokenMeter'),
     attachments: ctx.get?.('attachments'),
     llm: ctx.get?.('llm'),
+    compaction: ctx.get?.('compaction'),
   });
   const preStep = createPreStepHandler({
     services,
@@ -99,7 +101,7 @@ export function apply(ctx, options = {}, internals = {}) {
       toolRegistrar = registrar;
       try {
         registerFocusTool(registrar, tool, allowed);
-        registerFocusTool(registrar, createFocusReadTool(), allowed);
+        registerFocusTool(registrar, createArchiveReadTool(), allowed);
       } catch (error) {
         if (toolRegistrar === registrar) toolRegistrar = undefined;
         registrar.dispose();

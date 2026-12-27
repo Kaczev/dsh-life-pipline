@@ -1,18 +1,69 @@
 import { FOCUS_SOURCE_KIND } from './render.mjs';
 
-// DSH records adapter defaults in the durable request header. Mirror the default
-// compaction-basic policy, not any private per-model overrides in the host.
-export function estimateBudget(session, _llm) {
-  const context = session.requestContext?.();
-  const route = session.requestHeader?.()?.config;
-  const capacity = context?.contextWindow;
+// DSH prices the threshold against the full window, not window - maxTokens.
+// The output cap only affects retained-tail validation and the small-route fallback.
+function pressureBudget(capacity, maxTokens, route, policy) {
   if (!Number.isSafeInteger(capacity) || capacity <= 0) return Infinity;
-  const available = capacity - (route?.maxTokens ?? 0);
-  if (!Number.isSafeInteger(available) || available <= 0) return Infinity;
-  const trigger = Math.floor(Math.min(capacity * 0.8, available - 65_536));
+  const override = route && Array.isArray(policy?.modelPolicies)
+    ? policy.modelPolicies.find(p => p?.provider === route.provider && p?.model === route.model) : undefined;
+  const ratio = override?.thresholdRatio ?? policy?.thresholdRatio;
+  const headroom = override?.headroomTokens ?? policy?.headroomTokens;
+  const trigger = Math.floor(Math.min(
+    capacity * (Number.isFinite(ratio) && ratio > 0 && ratio <= 1 ? ratio : 0.9),
+    capacity - (Number.isSafeInteger(headroom) && headroom >= 0 ? headroom : 32_768),
+  ));
+  const available = capacity - (maxTokens ?? 0);
+  const retention = override?.retainTokens != null || override?.retainRatio != null ? override : policy;
+  const tail = (override?.retainTail ?? policy?.retainTail)
+    ? retention.retainTokens ?? Math.floor(available * (retention.retainRatio ?? 0.16)) : 0;
+  if (trigger > 0 && tail >= 0 && trigger > tail) return trigger;
   // Smaller routes need custom headroom. When the default policy cannot run,
   // use a conservative fraction of the remaining message budget instead.
-  return trigger > Math.floor(available * 0.16) ? trigger : Math.max(1, Math.floor(available * 0.7));
+  return available > 0 ? Math.max(1, Math.floor(available * 0.7)) : Infinity;
+}
+
+export function estimateBudget(session, _llm, policy) {
+  const route = session.requestHeader?.()?.config;
+  return pressureBudget(session.requestContext?.()?.contextWindow, route?.maxTokens, route, policy);
+}
+
+// Mirror compaction-basic's switchedHeader. Keep user-chosen limits, never
+// carry an adapter default (or stale reasoning effort) into a different route.
+function stepHeader(previous, selection) {
+  if (!selection?.provider || !selection.model ||
+      (previous?.config.provider === selection.provider && previous.config.model === selection.model)) return previous;
+  const config = { ...previous?.config, ...selection };
+  if (selection.reasoningEffort === undefined) delete config.reasoningEffort;
+  if (previous?.adapterDefaults?.maxTokens) delete config.maxTokens;
+  const header = { ...previous, config };
+  delete header.adapterDefaults;
+  return header;
+}
+
+export async function resolveStepBudget({ agent, modelSelection, signal, llm, compaction, onDiagnostic }) {
+  signal?.throwIfAborted();
+  const { session } = agent;
+  const previous = session.requestHeader?.();
+  const header = stepHeader(previous, modelSelection);
+  const route = header?.config;
+  const context = session.requestContext?.();
+  // Never fall back to a previous route's capacity on an unresolved switch.
+  const current = context?.provider && context.model
+    ? context.provider === route?.provider && context.model === route?.model : header === previous;
+  let capacity = current ? context?.contextWindow : undefined;
+  let maxTokens = route?.maxTokens;
+  if (route?.provider && route.model && llm?.resolveModelInfo) {
+    try {
+      const info = await llm.resolveModelInfo(route.provider, route.model, signal);
+      capacity = info?.context?.contextWindow ?? capacity;
+      maxTokens ??= info?.defaultMaxTokens;
+    } catch (error) {
+      signal?.throwIfAborted();
+      onDiagnostic?.({ event: 'model-budget-error', sessionId: session.id, message: String(error?.message ?? error) });
+    }
+  }
+  signal?.throwIfAborted();
+  return { budget: pressureBudget(capacity, maxTokens, route, compaction?.config), header };
 }
 
 const own = source => source?.kind === FOCUS_SOURCE_KIND;
@@ -34,10 +85,10 @@ function visibleImages(message) {
   return message.content.reduce((n, b) => n + Number(b?.type === 'image' && !b.offloaded), 0);
 }
 
-function inspectPressure({ session, incoming = [], evs, lastLayerIdx = -1, tokenMeter, llm, onDiagnostic }) {
-  const budget = estimateBudget(session, llm);
+function inspectPressure({ session, incoming = [], evs, lastLayerIdx = -1, tokenMeter, llm, onDiagnostic,
+  budget = estimateBudget(session, llm), header }) {
   let measured;
-  try { measured = tokenMeter?.measure?.(session); }
+  try { measured = tokenMeter?.measure?.(session, header); }
   catch (error) {
     // A broken or missing meter must not disable the independent image warning.
     onDiagnostic?.({ event: 'meter-error', sessionId: session.id, message: String(error?.message ?? error) });

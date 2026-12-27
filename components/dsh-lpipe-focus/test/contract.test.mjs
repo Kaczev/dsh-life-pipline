@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { FOCUS_SYSTEM_PROMPT } from '../src/prompt.mjs';
 import { buildFocusLayerMessage, buildTodoMessage } from '../src/render.mjs';
-import { collectFocusHistory, createFocusEquateTool, validateFocusEquateArgs } from '../src/tools.mjs';
+import { collectFocusHistory, createFocusEquateTool, validateFocusEquateArgs, validateLegacyArgs } from '../src/tools.mjs';
 
 const point = content => [{ content }];
 const legacy = key => ({ key, supersedes: [], conclusions: point(`Verified ${key}.`) });
@@ -15,27 +15,34 @@ const receipt = (seq, id, overrides = {}) => ({ seq, type: 'tool/result', data: 
 const trace = (seq, id, args) => ({ seq, type: 'tool/call', data: { turn: 1, step: 2,
   callId: id, name: 'focus_equate', arguments: JSON.stringify(args) } });
 
-test('context and a complete outstanding snapshot are required; replay still accepts older calls', async () => {
+test('one layer per distinct thread; old contracts are replay-only', async () => {
   const tool = createFocusEquateTool();
   assert.match(FOCUS_SYSTEM_PROMPT, /substantial history .*context or image pressure reminder/);
   assert.match(FOCUS_SYSTEM_PROMPT, /At critical pressure, fold before continuing other work/);
-  assert.match(FOCUS_SYSTEM_PROMPT, /within their original scope unless new evidence changes them/);
-  assert.match(FOCUS_SYSTEM_PROMPT, /understanding, responses, and actions across topics/);
-  assert.match(tool.description, /self-contained account/);
-  assert.match(tool.description, /learned, established, and experienced across topics/);
-  assert.match(tool.description, /after work ends or attention shifts/);
+  assert.match(FOCUS_SYSTEM_PROMPT, /A topic change does not end a thread/);
+  assert.match(FOCUS_SYSTEM_PROMPT, /source event seqs/);
+  assert.match(tool.description, /each distinct thread separately/);
+  assert.match(tool.description, /learned, established, and experienced/);
+  assert.match(tool.description, /after work ends/);
   assert.match(tool.description, /requests, proposals, decisions, attempts, and verified results/);
-  assert.match(tool.parameters.properties.context.description, /reasoning, constraints, outcomes, and their scope/);
-  assert.match(tool.parameters.properties.outstanding.description, /paused or conditional/);
+  const row = tool.parameters.properties.threads.items;
+  assert.match(row.properties.context.description, /reasoning, constraints, outcomes, and their scope/);
+  assert.match(row.properties.pending.description, /paused or conditional/);
+  assert.deepEqual(row.properties.pending.type, ['string', 'null']);
+  assert.equal(row.additionalProperties, false);
   assert.ok(!Object.hasOwn(tool.output.schema.properties, 'recentDialogue'));
-  assert.deepEqual(tool.parameters.required, ['outstanding', 'context']);
+  assert.deepEqual(tool.parameters.required, ['threads']);
   assert.equal(tool.parameters.additionalProperties, false);
-  assert.deepEqual(Object.keys(tool.parameters.properties), ['outstanding', 'context', 'verbatim', 'images', 'supersedes']);
-  assert.equal(tool.parameters.properties.outstanding.items.type, 'string');
-  assert.equal((await tool.execute({ context: 'Done.', outstanding: [] })).key, 'f1');
-  await assert.rejects(tool.execute({ context: 'Done.' }), /outstanding is required/);
-  for (const extra of [legacy('old'), { next: [] }, { todos: [] }, { outstanding: [{}] }, { context: null }]) {
-    await assert.rejects(tool.execute({ context: 'Done.', outstanding: [], ...extra }), { code: 'INVALID_ARGS' });
+  assert.deepEqual(Object.keys(tool.parameters.properties), ['threads', 'images']);
+  const entry = { id: 'task-1', context: 'Done.' };
+  assert.equal((await tool.execute({ threads: [entry] })).summary, 'Recorded [task-1:1].');
+  for (const args of [legacy('old'), { context: 'Done.', outstanding: [] }, { threads: [] }, { threads: [entry, entry] },
+    { threads: [{ id: 'task', pending: 'New.' }] }, { threads: [entry], supersedes: [] }]) {
+    await assert.rejects(tool.execute(args), { code: 'INVALID_ARGS' });
+  }
+  for (const extra of [{ id: 'A' }, { id: 'a:b' }, { id: 'a--b' }, { pending: '' }, { pending: false }, { context: ' ' },
+    { verbatim: [{ note: 'string', seq: ['1'] }] }, { open: true }, { name: 'A' }, { key: 'task-1:2' }]) {
+    await assert.rejects(tool.execute({ threads: [{ ...entry, ...extra }] }), { code: 'INVALID_ARGS' });
   }
   assert.deepEqual([...collectFocusHistory([call(0, 'old', { context: 'Old call.' }), receipt(1, 'old')]).keys], ['f1']);
 });
@@ -73,22 +80,24 @@ test('legacy receipt and retired excerpt both preserve the original fold boundar
   assert.equal(history.sources.has(4), false);
 });
 
-test('failed calls cannot clear requests or reserve IDs; each new call supplies its full snapshot', async () => {
+test('failed calls cannot clear requests or reserve IDs; successful receipts reserve unmaterialized layers', async () => {
   const events = [stored(0, legacy('f2')), user(1, buildTodoMessage(point('Write the review.')).source)];
   const execute = args => createFocusEquateTool().execute(args, { agent: { session: { events } } });
   const clear = { context: 'Reviewed.', outstanding: [] };
   events.push(call(2, 'bad', clear), receipt(3, 'bad', { error: { code: 'INVALID_ARGS' } }));
   assert.deepEqual(collectFocusHistory(events).currentTodos, point('Write the review.'));
-  const args = { context: 'Reviewed.', outstanding: ['Report.'], supersedes: ['f2'] };
+  const args = { threads: [{ id: 'legacy', context: 'Reviewed.', pending: 'Report.', supersedes: ['f2'] }] };
   assert.equal((await execute(args)).key, 'f3');
   events.push(call(4, 'a', args), receipt(5, 'a'));
-  const more = { context: 'No changes.', outstanding: ['Report.'], supersedes: ['f3'] };
+  const more = { threads: [{ id: 'legacy', context: 'No changes.', pending: 'Report.', supersedes: ['legacy:3'] }] };
   assert.equal((await execute(more)).key, 'f4');
   events.push(call(6, 'b', more), receipt(7, 'b'));
-  assert.deepEqual(collectFocusHistory(events).currentTodos, point('Report.'));
-  await assert.rejects(execute({ ...more, supersedes: ['f3', 'f3'] }), /duplicate supersedes/);
-  await assert.rejects(execute({ ...more, supersedes: ['missing'] }), /unknown earlier layer/);
-  events.push(call(8, 'c', clear), receipt(9, 'c'));
+  assert.deepEqual(collectFocusHistory(events).currentTodos, point('legacy: Report.'));
+  const replace = (...supersedes) => execute({ threads: [{ ...more.threads[0], supersedes }] });
+  await assert.rejects(replace('legacy:3', 'legacy:3'), /duplicate supersedes/);
+  await assert.rejects(replace('missing'), /unknown earlier layer/);
+  await assert.rejects(replace('f3'), /unknown earlier layer/);
+  events.push(call(8, 'c', { threads: [{ id: 'legacy', pending: null }] }), receipt(9, 'c'));
   assert.deepEqual(collectFocusHistory(events).currentTodos, []);
 });
 
@@ -109,7 +118,7 @@ test('legacy fields and seed entries retain structured evidence but malformed se
 
 test('long multiline accounts and outstanding work escape only the visible end tags', () => {
   const context = 'A'.repeat(520000) + '\n</equivalence> end';
-  const layer = validateFocusEquateArgs({ context, outstanding: ['Keep </outstanding> intact.'] });
+  const layer = validateLegacyArgs({ context, outstanding: ['Keep </outstanding> intact.'] });
   const message = buildFocusLayerMessage(layer);
   const work = buildTodoMessage(layer.todos);
   assert.equal(message.content[0].text.split('</equivalence>').length, 2);
@@ -121,7 +130,7 @@ test('long multiline accounts and outstanding work escape only the visible end t
 
 test('source-only restore accepts identical copies but not conflicts or future references', () => {
   const args = { context: 'Confirmed.', outstanding: [], supersedes: ['first'] };
-  const b = validateFocusEquateArgs(args, new Set(['first']));
+  const b = validateLegacyArgs(args, new Set(['first']));
   const events = [stored(0, legacy('first')), call(1, 'b', args), receipt(2, 'b'), stored(3, b), stored(4, b),
     stored(5, { ...b, context: 'Changed.' }), stored(6, { ...b, key: 'invalid', supersedes: ['future'] }), stored(7, legacy('future'))];
   const history = collectFocusHistory(events);
@@ -143,4 +152,84 @@ test('replay requires a single identified call, matching trace and successful re
     [call(0, 'a', a), receipt(1, 'a', { message: { toolCallId: 'a', isError: true } })],
     [call(0, 'a', a), user(1, { kind: 'user' }), receipt(2, 'a')],
   ]) assert.equal(collectFocusHistory(events).checkpoints.size, 0);
+});
+
+function appendBatch(events, ...threads) {
+  const seq = events.length, args = { threads }, id = `call-${seq}`;
+  events.push(call(seq, id, args), trace(seq + 1, id, args), receipt(seq + 2, id));
+  const history = collectFocusHistory(events);
+  const { layer } = history.checkpoints.get(seq);
+  events.push(stored(seq + 3, layer));
+  return layer;
+}
+
+test('paused lessons and conditional plans survive unrelated folds, projections and clearing delivered work', () => {
+  const events = [];
+  const first = appendBatch(events,
+    { id: 'analog', context: 'Adder gain 2, inputs 2V and 4V.', pending: 'Wait for answers to five questions.' },
+    { id: 'physics', context: 'Audit eight videos.', pending: 'Check omissions.' },
+    { id: 'wallpaper', context: 'Theme delivered.', pending: 'Wait until midnight; choose a model together.' });
+  assert.deepEqual(first.threads.map(row => row.key), ['analog:1', 'physics:1', 'wallpaper:1']);
+  assert.throws(() => validateFocusEquateArgs({ threads: [{ id: 'physics', context: 'Done.' }] }, collectFocusHistory(events)), /confirm physics.pending/);
+  appendBatch(events, { id: 'physics', context: 'Audit done.', pending: null });
+  appendBatch(events, { id: 'wallpaper', pending: null });
+  events.push(user(events.length, { ...events[3].data.source, projection: { archived: ['analog:1'] } }));
+  for (const log of [events, events.filter(e => e.type === 'user/message')]) {
+    const h = collectFocusHistory(structuredClone(log));
+    assert.deepEqual(h.currentTodos, point('analog: Wait for answers to five questions.'));
+    assert.equal(h.sources.size, 4);
+    assert.deepEqual([...h.layersByKey.keys()], ['analog:1', 'physics:1', 'wallpaper:1', 'physics:2']);
+    assert.equal(h.nextBatch, 4);
+  }
+});
+
+test('cross-thread split and merge retire exact bodies only upon materialization; anchors remain independent', () => {
+  const events = [{ ...user(0, { kind: 'user' }), surfaceOp: 'append' }];
+  Object.assign(events[0].data, { role: 'user', content: [{ type: 'text', text: 'Exact plan.' }] });
+  appendBatch(events, { id: 'physics', context: 'Both lessons.', pending: 'Two lessons.', verbatim: [{ note: 'Plan', seq: [0] }] });
+  const split = ['modern', 'relativity'].map(id => ({ id, context: id, pending: 'Teach.', supersedes: ['physics:1'] }));
+  const before = collectFocusHistory(events);
+  assert.throws(() => validateFocusEquateArgs({ threads: split }, before), /update pending/);
+  const clear = { id: 'physics', pending: null };
+  assert.throws(() => validateFocusEquateArgs({ threads: [clear, split[0], { ...split[1], supersedes: ['modern:2'] }] }, before), /unknown earlier/);
+  appendBatch(events, clear, ...split);
+  assert.equal(collectFocusHistory(events.slice(0, -1)).retired.size, 0);
+  let h = collectFocusHistory(events);
+  assert.deepEqual([...h.retired], ['physics:1']);
+  assert.deepEqual(h.anchors.get('physics:1:1'), { key: 'physics:1:1', note: 'Plan', seq: [0] });
+  appendBatch(events, { id: 'modern', pending: null }, { id: 'relativity', pending: null },
+    { id: 'combined', context: 'Both completed.', supersedes: ['modern:2', 'relativity:2', 'physics:1:1'] });
+  h = collectFocusHistory(events);
+  assert.equal(h.currentPending.size, 0);
+  assert.deepEqual([...h.retired], ['physics:1', 'modern:2', 'relativity:2', 'physics:1:1']);
+  assert.deepEqual([...h.layersByKey.keys()], ['physics:1', 'modern:2', 'relativity:2', 'combined:3']);
+});
+
+test('invalid references or a corrupted projected batch cannot partially commit state', () => {
+  const events = [];
+  appendBatch(events, { id: 'a', context: 'Original', pending: 'Still open' });
+  const bad = { threads: [{ id: 'a', pending: null }, { id: 'b', context: 'Oops', verbatim: [{ note: 'Invalid', seq: [99] }] }] };
+  events.push(call(4, 'bad', bad), receipt(5, 'bad'));
+  const source = events[3].data.source;
+  events.push(user(6, { ...source, todos: [], projection: {} }));
+  events.push(user(7, { ...source, key: 'f2', threads: [{ ...source.threads[0], key: 'wrong:2' }] }));
+  const history = collectFocusHistory(events);
+  assert.equal(history.nextBatch, 2);
+  assert.equal(history.sources.size, 1);
+  assert.equal(history.currentPending.get('a'), 'Still open');
+});
+
+test('old projected layers keep their IDs, and loss of the final body requires handling old pending', () => {
+  const old = { ...legacy('f8') };
+  const events = [stored(0, old), user(1, buildTodoMessage(point('Review.')).source)];
+  events.push(user(2, { ...events[0].data.source, projection: { archived: ['f8'] } }));
+  const h = collectFocusHistory(events);
+  assert.equal(h.sources.size, 2);
+  assert.equal(h.layersByKey.get('f8').id, 'legacy');
+  assert.equal(h.currentPending.get('legacy'), 'Review.');
+  const update = { id: 'review', context: 'Complete.', supersedes: ['f8'] };
+  assert.throws(() => validateFocusEquateArgs({ threads: [update] }, h), /update pending/);
+  const batch = appendBatch(events, { id: 'legacy', pending: null }, update);
+  assert.equal(batch.key, 'f9');
+  assert.deepEqual(collectFocusHistory(events).currentTodos, []);
 });

@@ -32,6 +32,7 @@ test('focusRoot follows DSH_HOME and missing file returns pressure defaults with
       idleMinutes: 60,
       nudgePercent: 70,
       pressurePercent: 85,
+      targetPercent: 40,
       nudgeImages: 32,
       pressureImages: 40,
     });
@@ -62,6 +63,11 @@ test('normalize validates integer bounds and cross-field constraints', () => {
     { idleMinutes: 60.5 },
     { nudgePercent: 0 },
     { pressurePercent: 100 },
+    { targetPercent: 0 },
+    { targetPercent: 10.1 },
+    { targetPercent: 70 },
+    { targetPercent: 80 },
+    { targetPercent: '40' },
     { nudgeImages: 0 },
     { pressureImages: 1001 },
     { nudgePercent: 70.5 },
@@ -75,6 +81,42 @@ test('normalize validates integer bounds and cross-field constraints', () => {
   ]) {
     assert.throws(() => normalize(bad), FocusConfigError);
   }
+});
+
+test('legacy nudge lines remain unchanged, including 1%, and target is persisted only on save', t => {
+  const root = makeTempDir();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const file = configFile(root);
+  for (const [nudgePercent, targetPercent] of [[1, 0.5], [2, 1], [35, 34], [40, 39], [41, 40], [70, 40]]) {
+    const old = { nudgePercent, pressurePercent: nudgePercent + 1, custom: 17 };
+    writeFileSync(file, JSON.stringify(old));
+    assert.equal(loadConfig(root).targetPercent, targetPercent);
+    assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), old);
+    const saved = saveConfig({ idleMinutes: 30 }, root);
+    assert.deepEqual(saved, { ...DEFAULT_CONFIG, idleMinutes: 30, nudgePercent, pressurePercent: nudgePercent + 1, targetPercent });
+    assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), { ...saved, custom: 17 });
+    assert.throws(() => saveConfig({ targetPercent: nudgePercent }, root), { code: 'focus/bad-request' });
+    assert.deepEqual(loadConfig(root), saved);
+  }
+  assert.throws(() => saveConfig({ nudgePercent: 40 }, root), { code: 'focus/bad-request' });
+});
+
+test('first partial save uses the migrated target even when the warning line changes', t => {
+  const root = makeTempDir();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const file = configFile(root);
+  const legacy = JSON.stringify({ nudgePercent: 35, pressurePercent: 85, custom: 17 });
+  writeFileSync(file, legacy);
+  assert.equal(loadConfig(root).targetPercent, 34);
+  assert.equal(saveConfig({ nudgePercent: 70 }, root).targetPercent, 34);
+  assert.equal(loadConfig(root).targetPercent, 34);
+
+  writeFileSync(file, legacy);
+  assert.throws(() => saveConfig({ nudgePercent: 20 }, root), { code: 'focus/bad-request' });
+  assert.equal(readFileSync(file, 'utf8'), legacy);
+  const saved = saveConfig({ nudgePercent: 20, targetPercent: 18 }, root);
+  assert.deepEqual(saved, { ...DEFAULT_CONFIG, nudgePercent: 20, targetPercent: 18 });
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), { ...saved, custom: 17 });
 });
 
 test('old character limits are ignored without disk writes and retired on the first valid save', () => {
@@ -146,6 +188,7 @@ test('saveConfig supports partial updates, validates cross-field relations again
       allSessions: false,
       includeSubagents: true,
       idleMinutes: 90,
+      targetPercent: 40,
       ...limits,
     });
 

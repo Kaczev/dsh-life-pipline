@@ -23,6 +23,7 @@ test('配置标题的固定默认值与宿主一致', () => {
  assert.ok(source('focus').includes(`闲置整理时长（默认：${focus.idleMinutes}）`))
  assert.ok(source('focus').includes(`上下文整理提醒线（默认：${focus.nudgePercent}%）`))
  assert.ok(source('focus').includes(`上下文紧迫提醒线（默认：${focus.pressurePercent}%）`))
+ assert.ok(source('focus').includes(`大抛弃回落目标（默认：${focus.targetPercent}%）`))
  assert.ok(source('focus').includes(`图片整理提醒线（默认：${focus.nudgeImages} 张）`))
  assert.ok(source('focus').includes(`图片紧迫提醒线（默认：${focus.pressureImages} 张）`))
 })

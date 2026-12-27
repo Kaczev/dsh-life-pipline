@@ -55,7 +55,7 @@ test('RPC route handles config read/save, preserves unknown keys, and validates 
     const scope = await call(envelope('focus.config.save', { includeSubagents: false }));
     assert.equal(scopeRefreshes, 2);
     assert.deepEqual(scope.result.value.config, { ...DEFAULT_CONFIG, allSessions: true, includeSubagents: false });
-    const limits = { idleMinutes: 45, nudgePercent: 60, pressurePercent: 80, nudgeImages: 10, pressureImages: 25 };
+    const limits = { idleMinutes: 45, nudgePercent: 60, pressurePercent: 80, targetPercent: 34.5, nudgeImages: 10, pressureImages: 25 };
     const updated = await call(envelope('focus.config.save', limits));
     assert.equal(scopeRefreshes, 3);
     assert.deepEqual(updated.result.value.config, { ...scope.result.value.config, ...limits });
@@ -73,7 +73,8 @@ test('RPC route handles config read/save, preserves unknown keys, and validates 
 
     // Bad save payloads
     for (const bad of [null, [], {}, { idleMinutes: '45' }, { allSessions: 0 }, { includeSubagents: 'false' },
-      { extra: 10 }, { compactChars: 600000 }, { nudgePercent: 80 }, { pressureImages: 10 }]) {
+      { extra: 10 }, { compactChars: 600000 }, { nudgePercent: 80 }, { pressureImages: 10 },
+      { targetPercent: 60 }, { nudgePercent: 34 }, { targetPercent: 12.25 }, { triggerPercent: 95 }]) {
       const res = await call(envelope('focus.config.save', bad));
       assert.equal(res.result.ok, false);
       assert.equal(res.result.error.code, 'focus/bad-request');

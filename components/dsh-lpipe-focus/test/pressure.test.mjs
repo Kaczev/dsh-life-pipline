@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { estimateBudget, evaluatePressure, measurePressure } from '../src/pressure.mjs';
+import { estimateBudget, evaluatePressure, measurePressure, resolveStepBudget } from '../src/pressure.mjs';
 import { FOCUS_SOURCE_KIND } from '../src/render.mjs';
 
 const config = { nudgePercent: 70, pressurePercent: 85, nudgeImages: 32, pressureImages: 40 };
@@ -16,7 +16,7 @@ const session = (contextWindow, maxTokens) => ({
 
 function options(tokens, messages = [text(1000)], extra = {}) {
   return {
-    session: session(105_536), config, evs: messages.map(event),
+    session: session(72_768), config, evs: messages.map(event),
     tokenMeter: {
       measure: () => ({ totalTokens: tokens }),
       estimateMessage: msg => msg.content.reduce((n, b) => n + (b.text?.length ?? 0), 0),
@@ -25,13 +25,90 @@ function options(tokens, messages = [text(1000)], extra = {}) {
   };
 }
 
-test('default DSH budget accounts for output reservation and supports smaller or unknown routes', () => {
-  assert.equal(estimateBudget(session(272_000)), 206_464);
-  assert.equal(estimateBudget(session(272_000, 8192)), 198_272);
-  assert.equal(estimateBudget(session(1_000_000, 4096)), 800_000);
+test('DSH pressure uses window and headroom without subtracting the output cap', () => {
+  assert.equal(estimateBudget(session(272_000)), 239_232);
+  assert.equal(estimateBudget(session(272_000, 8192)), 239_232);
+  assert.equal(estimateBudget(session(1_048_576, 256_000)), 943_718);
+  assert.equal(estimateBudget(session(1_000_000, 4096)), 900_000);
+  assert.equal(estimateBudget(session(36_000)), 3232, 'without tail retention the positive host trigger wins');
   assert.equal(estimateBudget(session(32_000, 2000)), 21_000);
   assert.equal(estimateBudget(session(4096, 4096)), Infinity);
   assert.equal(estimateBudget({}), Infinity);
+});
+
+const sourceRoute = { provider: 'local', model: 'large' };
+const targetRoute = { provider: 'cloud', model: 'small' };
+function routedAgent(adapterDefault = true) {
+  const header = Object.freeze({
+    config: Object.freeze({ ...sourceRoute, maxTokens: 8000, reasoningEffort: 'high' }),
+    ...(adapterDefault && { adapterDefaults: { maxTokens: true } }),
+    tools: [{ name: 'example' }],
+  });
+  return { session: {
+    id: 'routed', requestHeader: () => header, requestContext: () => ({ ...sourceRoute, contextWindow: 1_000_000 }),
+  } };
+}
+
+test('target pricing matches host model switches, partial overrides and the shared pressure meter', async () => {
+  const agent = routedAgent();
+  const { signal } = new AbortController();
+  const calls = [];
+  const llm = { resolveModelInfo: async (...args) => {
+    calls.push(args);
+    return { context: { contextWindow: 100_001 }, defaultMaxTokens: 2000 };
+  } };
+  const compaction = { config: { thresholdRatio: 0.75, headroomTokens: 10_000, modelPolicies: [
+    { ...targetRoute, provider: 'local', thresholdRatio: 0.2 },
+    { ...targetRoute, model: 'other', thresholdRatio: 0.3 },
+    { ...targetRoute, headroomTokens: 20_000 },
+  ] } };
+  const step = await resolveStepBudget({ agent, signal, llm, modelSelection: targetRoute, compaction });
+  assert.deepEqual(calls, [['cloud', 'small', signal]]);
+  assert.deepEqual(step.header, { config: targetRoute, tools: agent.session.requestHeader().tools });
+  assert.equal(step.budget, 75_000);
+  compaction.config.modelPolicies.at(-1).headroomTokens = 40_000;
+  assert.equal((await resolveStepBudget({ agent, llm, modelSelection: targetRoute, compaction })).budget, 60_001);
+  const args = options(0, [], { ...step, session: agent.session, incoming: [text(100)] });
+  args.tokenMeter.measure = (s, h) => {
+    assert.equal(s, agent.session);
+    assert.equal(h, step.header);
+    return { totalTokens: step.budget - 100 };
+  };
+  assert.equal(measurePressure(args).tokens, step.budget, 'pending input counted exactly once');
+  assert.equal(evaluatePressure(args).level, 'critical');
+  assert.equal(evaluatePressure(args).budget, 75_000);
+});
+
+test('route fallback retains only caller limits, honors custom small-window headroom and an explicit zero', async () => {
+  const llm = { resolveModelInfo: () => ({ context: { contextWindow: 32_000 }, defaultMaxTokens: 2000 }) };
+  const modelSelection = { ...targetRoute, reasoningEffort: 'low' };
+  const switched = await resolveStepBudget({ agent: routedAgent(false), llm, modelSelection });
+  assert.deepEqual(switched.header.config, { ...modelSelection, maxTokens: 8000 });
+  assert.equal(switched.budget, 16_800);
+  const opts = { agent: routedAgent(), llm, modelSelection };
+  assert.equal((await resolveStepBudget(opts)).budget, 21_000);
+  const config = { headroomTokens: 24_000, thresholdRatio: 0.8, retainTail: true, retainTokens: 10_000,
+    modelPolicies: [{ ...targetRoute, retainRatio: 0.1 }] };
+  const resolve = () => resolveStepBudget({ ...opts, compaction: { config } });
+  assert.equal((await resolve()).budget, 8000, 'route retention ratio replaces inherited absolute retention');
+  config.modelPolicies = [{ ...targetRoute, headroomTokens: 0 }];
+  assert.equal((await resolve()).budget, 25_600);
+});
+
+test('model lookup failure may reuse matching capacity but not stale switch capacity; abort propagates', async () => {
+  const agent = routedAgent();
+  const logs = [];
+  const ctx = { agent, llm: { resolveModelInfo() { throw new Error('unavailable'); } }, onDiagnostic: d => logs.push(d) };
+  assert.deepEqual(await resolveStepBudget({ ...ctx, modelSelection: sourceRoute }),
+    { budget: 900_000, header: agent.session.requestHeader() });
+  const step = await resolveStepBudget({ ...ctx, modelSelection: targetRoute });
+  assert.equal(step.budget, Infinity);
+  assert.equal(evaluatePressure(options(950_000, undefined, { ...step, session: agent.session })), null);
+  assert.equal(logs[0].event, 'model-budget-error');
+  assert.equal((await resolveStepBudget({ agent: { session: {} } })).budget, Infinity);
+  const controller = new AbortController();
+  await assert.rejects(resolveStepBudget({ agent, signal: controller.signal,
+    llm: { async resolveModelInfo() { controller.abort(); } } }), { name: 'AbortError' });
 });
 
 test('actual provider pressure, not character volume, controls the two levels', () => {

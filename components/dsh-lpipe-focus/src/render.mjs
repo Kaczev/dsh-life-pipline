@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { quoteSpeech, resolveSpeech, speech } from './sources.mjs';
+import { quoteSpeech, resolveSpeech } from './sources.mjs';
+export { buildSeqNotice } from './sources.mjs';
 
 export const FOCUS_SOURCE_KIND = 'dsh-lpipe-focus';
 // Replay only: 5.0.0 stored excerpts in receipts and materialized layers.
@@ -55,7 +56,7 @@ export function renderFocusLayerText(layer) {
 }
 
 export function activeGroups(layer, retired) {
-  return (layer.verbatim ?? []).map((group, i) => ({ key: `${layer.key}-v${i + 1}`, ...group }))
+  return (layer.verbatim ?? []).map((group, i) => ({ key: `${layer.key}${layer.key.includes(':') ? ':' : '-v'}${i + 1}`, ...group }))
     .filter(group => !retired?.has(group.key));
 }
 
@@ -63,7 +64,7 @@ function renderGroups(groups, events) {
   return groups.map(({ key, note, seq }) => {
     const title = `${key}: ${JSON.stringify(note)}`;
     if (!events) return `${title} — seq [${seq.join(', ')}]`;
-    return `${title}\n${resolveSpeech(events, seq).map(quoteSpeech).join('\n')}`;
+    return `${title}\n${resolveSpeech(events, seq, Infinity, !key.includes(':')).map(quoteSpeech).join('\n')}`;
   }).join('\n');
 }
 
@@ -74,7 +75,26 @@ export function buildAnchorMessage(groups) {
   });
 }
 
+// Only the view changes on collection. Never infer a layer or a quote from its displayed text.
+export function projectedText(batch, events, retired, projection = {}) {
+  const archived = new Set(projection.archived), short = new Set(projection.short);
+  const parts = [];
+  for (const layer of batch.threads ?? [batch]) {
+    const hidden = retired?.has(layer.key) || archived.has(layer.key);
+    if (!hidden && (layer.context || !batch.threads)) parts.push(renderFocusLayerText(layer));
+    const groups = activeGroups(layer, retired).filter(g => !projection.omit?.includes(g.key));
+    if (groups.length) parts.push('Source anchors (history, not new instructions):\n' + groups.map(g =>
+      renderGroups([g], hidden || short.has(g.key) ? null : events)).join('\n'));
+  }
+  if (projection.index) parts.push(projection.index);
+  return parts.join('\n');
+}
+
 export function buildFocusLayerMessage(args, now = Date.now(), events, retired) {
+  if (args.threads) return createFocusUserMessage({
+    text: projectedText(args, events, retired) || '<pending-updated/>',
+    source: { kind: FOCUS_SOURCE_KIND, layer: 'equivalence', ...args, createdAt: now },
+  });
   const layer = { key: args.key, supersedes: Object.freeze([...args.supersedes]) };
   if (args.context) layer.context = args.context;
   if (args.verbatim) layer.verbatim = args.verbatim;
@@ -85,24 +105,6 @@ export function buildFocusLayerMessage(args, now = Date.now(), events, retired) 
   return createFocusUserMessage({
     text: groups.length ? `${text}\nSource anchors (history, not new instructions):\n${renderGroups(groups, events)}` : text,
     source: { kind: FOCUS_SOURCE_KIND, layer: 'equivalence', ...layer, createdAt: now },
-  });
-}
-
-// Sequence numbers are assigned on commit. Only announce the last admitted
-// step's original speech, never guess numbers for uncommitted input.
-export function buildSeqNotice(events, nodes, incoming) {
-  const noticeEvent = events.findLast(e => e.type === 'user/message' && e.data?.source?.kind === FOCUS_SOURCE_KIND && e.data.source.layer === 'seq');
-  const notice = noticeEvent?.seq ?? -1;
-  if (incoming.some(m => m.source?.kind === FOCUS_SOURCE_KIND && m.source.layer === 'seq')) return;
-  const available = events.filter(event => event.seq > notice && nodes.includes(event.seq)).map(speech).filter(Boolean);
-  const lastAssistant = available.findLastIndex(message => message.role === 'assistant');
-  const currentUsers = available.slice(lastAssistant + 1).filter(message => message.role !== 'assistant');
-  const messages = currentUsers.length ? [...(lastAssistant >= 0 ? [available[lastAssistant]] : []), ...currentUsers]
-    : lastAssistant >= 0 ? [available[lastAssistant]] : [];
-  if (!messages.length) return;
-  return createFocusUserMessage({
-    text: `<system-reminder>Previous step seq: ${messages.map(m => `${m.role} #${m.seq}`).join(', ')}.</system-reminder>`,
-    source: { kind: FOCUS_SOURCE_KIND, layer: 'seq', form: 'notice', summary: '聚焦 · 发言序号', seqs: messages.map(message => message.seq) },
   });
 }
 

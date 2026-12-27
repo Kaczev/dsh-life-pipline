@@ -179,6 +179,7 @@ const FIELDS = Object.freeze([
   { key: 'idleMinutes', label: '闲置整理时长（默认：60）', unit: '分钟', min: 5, max: 1440, fallback: 60 },
   { key: 'nudgePercent', label: '上下文整理提醒线（默认：70%）', unit: '%', min: 1, max: 98, fallback: 70 },
   { key: 'pressurePercent', label: '上下文紧迫提醒线（默认：85%）', unit: '%', min: 2, max: 99, fallback: 85 },
+  { key: 'targetPercent', label: '大抛弃回落目标（默认：40%）', unit: '%', min: 0.5, max: 97.5, step: 0.5, fallback: 40 },
   { key: 'nudgeImages', label: '图片整理提醒线（默认：32 张）', unit: '张', min: 1, max: 999, fallback: 32 },
   { key: 'pressureImages', label: '图片紧迫提醒线（默认：40 张）', unit: '张', min: 2, max: 1000, fallback: 40 },
 ]);
@@ -193,9 +194,10 @@ const DEFAULT_VALUES = Object.freeze({
   ...Object.fromEntries(FIELDS.map((item) => [item.key, item.fallback])),
 });
 
-function parseFieldValue(raw) {
+function parseFieldValue(raw, item) {
   const text = String(raw ?? '').trim();
-  return /^\d+$/.test(text) ? Number(text) : NaN;
+  const format = item?.step ? /^\d+(?:\.[05])?$/ : /^\d+$/;
+  return format.test(text) ? Number(text) : NaN;
 }
 
 function displayValues(values) {
@@ -213,9 +215,9 @@ function validateDraft(draft = {}) {
       errors[item.key] = `${item.label.split('（')[0]}不能为空。`;
       continue;
     }
-    const parsed = parseFieldValue(raw);
-    if (!Number.isSafeInteger(parsed)) {
-      errors[item.key] = `${item.label.split('（')[0]}必须是整数。`;
+    const parsed = parseFieldValue(raw, item);
+    if (!Number.isSafeInteger(parsed / (item.step ?? 1))) {
+      errors[item.key] = `${item.label.split('（')[0]}必须是${item.step ? ` ${item.step}% 的倍数` : '整数'}。`;
       continue;
     }
     if (parsed < item.min || parsed > item.max) {
@@ -227,6 +229,7 @@ function validateDraft(draft = {}) {
   for (const [nudge, pressure, label] of THRESHOLDS) {
     if (values[nudge] >= values[pressure]) errors[nudge] = `${label}整理提醒线必须低于紧迫提醒线。`;
   }
+  if (values.targetPercent >= values.nudgePercent) errors.targetPercent = '大抛弃回落目标必须低于上下文整理提醒线。';
   return { values, errors };
 }
 
@@ -239,12 +242,12 @@ function normalizeConfig(raw) {
   }
   for (const item of FIELDS) {
     const value = raw[item.key];
-    if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < item.min || value > item.max) {
+    if (typeof value !== 'number' || !Number.isSafeInteger(value / (item.step ?? 1)) || value < item.min || value > item.max) {
       return null;
     }
     config[item.key] = value;
   }
-  if (THRESHOLDS.some(([nudge, pressure]) => config[nudge] >= config[pressure])) return null;
+  if (config.targetPercent >= config.nudgePercent || THRESHOLDS.some(([nudge, pressure]) => config[nudge] >= config[pressure])) return null;
   return config;
 }
 
@@ -261,7 +264,7 @@ function payloadOf(values) {
 
 function draftMatchesConfig(draft, config) {
   if (!draft || !config) return false;
-  return FIELDS.every((item) => parseFieldValue(draft[item.key]) === config[item.key]);
+  return FIELDS.every((item) => parseFieldValue(draft[item.key], item) === config[item.key]);
 }
 
 function toneColor(tone) {
@@ -294,7 +297,7 @@ function fieldView(item, form, errors, disabled, onChange) {
   const id = `focus-${item.key}`;
   const rangeId = `${id}-range`;
   const unitId = `${id}-unit`;
-  const hintId = item.key === 'idleMinutes' ? 'focus-idle-hint' : 'focus-threshold-hint';
+  const hintId = item.key === 'idleMinutes' ? 'focus-idle-hint' : item.key === 'targetPercent' ? 'focus-target-hint' : 'focus-threshold-hint';
   const describedBy = `${rangeId} ${unitId} ${hintId}${error ? ' focus-status-text' : ''}`;
   return h(
     'div',
@@ -315,7 +318,7 @@ function fieldView(item, form, errors, disabled, onChange) {
       h('input', {
         id,
         type: 'text',
-        inputMode: 'numeric',
+        inputMode: item.step ? 'decimal' : 'numeric',
         autoComplete: 'off',
         spellCheck: false,
         'aria-invalid': Boolean(error),
@@ -367,21 +370,25 @@ function FocusForm({
   const canRevert = dirty && !saving;
   const isAtDefault = Boolean(defaults && draftMatchesConfig(form, defaults));
   const canReset = Boolean(defaults) && !isAtDefault && !saving;
+  const renderField = key => fieldView(FIELDS.find(item => item.key === key), form, errors, saving, onChange);
 
   return h(
     'div',
     null,
-    h('p', { style: desc }, '聚焦时，模型把早先的对话整理成等效层，保留关键结论和选定的参考图片。'),
+    h('p', { style: desc }, '模型按脉络整理对话，保留关键结论、待续事项、原话和选定的参考图片。'),
     scopeSwitch('allSessions', allSessions, '关闭时仅选中绑定的 LP 主会话；开启时选中所有顶层对话。', scopeBusy, onToggleScope),
     scopeSwitch('includeSubagents', includeSubagents, '仅对所选顶层对话下的子智能体生效。每个子智能体独立整理自己的上下文。', scopeBusy, onToggleScope),
     h('div', { style: { ...grid, alignItems: 'center' } },
-      fieldView(FIELDS[0], form, errors, saving, onChange),
+      renderField('idleMinutes'),
       h('div', { id: 'focus-idle-hint', style: { ...scopeHint, color: COLORS.muted } }, '会话闲置满这段时间后，管线在下次请求时只回收已被替代的旧层，不会自动折叠对话。'),
     ),
     h('p', { id: 'focus-threshold-hint', style: { ...desc, margin: '12px 0 0' } }, '上下文用量按预计触发 DSH 压缩时的 token 数计算百分比。图片按当前可见张数计算。达到紧迫提醒线时，管线会提示模型优先整理。'),
-    ...THRESHOLDS.map(([nudge, pressure]) => h('div', { key: nudge, style: grid },
-      [nudge, pressure].map((key) => fieldView(FIELDS.find(item => item.key === key), form, errors, saving, onChange)),
-    )),
+    h('div', { style: grid }, renderField('nudgePercent'), renderField('pressurePercent')),
+    h('div', { style: { ...grid, alignItems: 'center' } },
+      renderField('targetPercent'),
+      h('div', { id: 'focus-target-hint', style: { ...scopeHint, color: COLORS.muted } }, '达到 DSH 自动压缩线（100%）时，聚焦会尝试回收旧层、收起原话并归档正文。回落目标须低于整理提醒线，按 0.5% 递增。'),
+    ),
+    h('div', { style: grid }, renderField('nudgeImages'), renderField('pressureImages')),
     h(
       'div',
       { style: foot },

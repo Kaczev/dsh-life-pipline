@@ -1,7 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import { FOCUS_SOURCE_KIND, activeGroups, buildAnchorMessage, buildFocusLayerMessage, buildPressureMessage, buildSeqNotice, buildTodoMessage, createFocusUserMessage } from './render.mjs';
+import { FOCUS_SOURCE_KIND, buildFocusLayerMessage, buildPressureMessage, buildSeqNotice, buildTodoMessage, createFocusUserMessage } from './render.mjs';
 import { referenceMessage } from './images.mjs';
-import { estimateBudget, evaluatePressure, measurePressure } from './pressure.mjs';
+import { estimateBudget, evaluatePressure, measurePressure, resolveStepBudget } from './pressure.mjs';
+import { planCollection } from './reclaim.mjs';
+import { historyIndex, recoveryNotice } from './archive.mjs';
 import { FOCUS_TOOL_NAME, collectFocusHistory, readSessionEvents } from './tools.mjs';
 
 function sourceOf(ev) { return ev?.type === 'user/message' ? ev.data?.source : undefined; }
@@ -73,16 +75,18 @@ export function inspectLayers(session, events = readSessionEvents(session)) {
   const surfaceEvents = nodes.map(seq => session.eventAt?.(seq) ?? (events[seq]?.seq === seq ? events[seq] : events.find(ev => ev.seq === seq)));
   // The tag alone cannot establish a boundary: its fields and earlier references must agree with the log.
   let history;
-  const lastLayerIdx = surfaceEvents.findLastIndex(ev => layerOf(ev) === 'equivalence'
-    && (history ??= collectFocusHistory(events, Infinity, session)).sources.has(ev.seq));
+  const lastLayerIdx = surfaceEvents.findLastIndex(ev => layerOf(ev) === 'archive' || layerOf(ev) === 'anchors'
+    || sourceOf(ev)?.kind === 'compact-checkpoint' || (layerOf(ev) === 'equivalence'
+    && (history ??= collectFocusHistory(events, Infinity, session)).sources.has(ev.seq)));
+  if (lastLayerIdx >= 0) history ??= collectFocusHistory(events, Infinity, session);
   return { nodes, surfaceEvents, history, lastLayerIdx, ...inspectSurface(surfaceEvents) };
 }
 export function isSurfaceSpanBalanced(events, start, end) {
   const { cuts } = inspectSurface(events);
   return start >= 0 && end >= start && end < events.length && cuts[start] && cuts[end + 1];
 }
-function replacement(nodes, start, end, msg) {
-  return ['user/message', msg, { surfaceOp: { op: 'replace', startSeq: nodes[start], endSeq: nodes[end] }, sourceEventSeqs: nodes.slice(start, end + 1) }];
+function replacement(nodes, start, end, msg, type = 'user/message') {
+  return [type, msg, { surfaceOp: { op: 'replace', startSeq: nodes[start], endSeq: nodes[end] }, sourceEventSeqs: nodes.slice(start, end + 1) }];
 }
 function hasIndependentToolDefinitions(session) {
   // On the native request path a surface edit starts a new declaration series.
@@ -116,11 +120,13 @@ function sectionUpdate(ev) {
 function coveredBy(key) {
   return createFocusUserMessage({ text: `<folded into="${key}"/>`, source: { kind: FOCUS_SOURCE_KIND, layer: 'covered', key } });
 }
+const stateOnly = batch => batch.threads?.every(t => !t.context);
 // Validate against the span BEFORE the call. Including the proposed account in
 // both sides would make even a larger replacement look like a saving.
-export function preflightFold(session, layer, history, { tokenMeter, llm }) {
+export function preflightFold(session, layer, history, { tokenMeter, llm, compaction }) {
   const events = readSessionEvents(session);
   if (hasActiveCompaction(events)) throw new Error('Wait for compaction to finish.');
+  if (stateOnly(layer)) return;
   const { surfaceEvents: evs, cuts, lastLayerIdx } = inspectLayers(session, events);
   const end = evs.findLastIndex(ev => toolCalls(ev).some(c => c.name === FOCUS_TOOL_NAME));
   if (end < 0 || end <= lastLayerIdx) return;
@@ -135,14 +141,13 @@ export function preflightFold(session, layer, history, { tokenMeter, llm }) {
   const estimate = msg => tokenMeter?.estimateMessage?.(msg) ?? Math.ceil(charsOfMessage(msg) / 4)
     + (msg.content?.filter?.(b => b.type === 'image').length ?? 0) * 1024;
   const old = span.reduce((n, ev) => n + estimate(session.deriveEventMessage?.(ev) ?? (ev.type === 'user/message' ? ev.data : ev.data.message)), 0);
-  let cost = next.reduce((n, msg) => n + estimate(msg), 0);
+  const cost = next.reduce((n, msg) => n + estimate(msg), 0);
   for (let i = start; i < end; i++) {
     if (!sectionUpdate(evs[i])) continue;
     if (!cuts[i]) throw new Error('Cannot split a tool batch at a system update.');
-    if (i > start && !sectionUpdate(evs[i - 1])) cost += estimate(coveredBy(layer.key));
   }
   if (cost >= old) throw new Error('This fold would not shrink the conversation. Keep less or continue without folding.');
-  const budget = estimateBudget(session, llm);
+  const budget = estimateBudget(session, llm, compaction?.config);
   if (Number.isFinite(budget)) {
     const measured = tokenMeter?.measure?.(session);
     const removing = new Set([...span.map(ev => ev.seq), evs[end].seq]);
@@ -190,22 +195,53 @@ export function foldPendingEquivalences(session, { now = Date.now(), turn = 0, s
     return null;
   }
   const inputs = [];
+  const updates = [];
   for (const match of matches) {
     const { i, layer, currentTodos } = match;
     const end = i + 1;
     const tail = match === matches.at(-1) && referenceMessage(currentTodos, match.currentImages, history.catalog, now);
+    if (stateOnly(layer)) {
+      // State changes are not a summary of the raw conversation. Consume only
+      // this tool pair and its previous replaceable state, never advance the fold boundary.
+      if (match !== matches.at(-1)) { updates.push(layer); continue; }
+      let from = i;
+      for (let j = i - 1; j >= start; j--) {
+        const layerName = layerOf(evs[j]);
+        if (layerName === 'recovery') {
+          const index = historyIndex([...history.layersByKey.values()].map(l => l.id));
+          if (index && evs[j].data.content[0]?.text !== index) {
+            inputs.push(replacement(nodes, j, j, createFocusUserMessage({ text: index, source: sourceOf(evs[j]) })));
+          }
+        } else if (['references', 'outstanding', 'todos', 'pending-state'].includes(layerName)) {
+          if (j === from - 1) from = j;
+          else inputs.push(replacement(nodes, j, j, coveredBy(layer.key)));
+        }
+      }
+      const snapshot = {
+        id: randomUUID(), role: 'user', content: tail?.content ?? [{ type: 'text', text: '<pending-updated/>' }],
+        source: { kind: FOCUS_SOURCE_KIND, layer: 'pending-state', updates: [...updates, layer], createdAt: now },
+      };
+      inputs.push(replacement(nodes, from, end, snapshot));
+      continue;
+    }
     for (let j = start; j < i; j++) {
       if (!sectionUpdate(evs[j])) continue;
-      if (start < j) inputs.push(replacement(nodes, start, j - 1, coveredBy(layer.key)));
+      // The update itself survives the range replacement. Never turn its text into user content.
+      if (start < j) {
+        const data = evs[j].data;
+        inputs.push(replacement(nodes, start, j, { ...data, message: { ...data.message, id: randomUUID() } }, 'system/message'));
+      }
       start = j + 1;
     }
-    inputs.push(replacement(nodes, start, tail ? i : end, buildFocusLayerMessage(layer, now, events, history.retired)));
+    const body = buildFocusLayerMessage(layer, now, events, history.retired);
+    inputs.push(replacement(nodes, start, tail ? i : end, updates.length
+      ? { ...body, source: { ...body.source, updates: updates.splice(0) } } : body));
     if (tail) inputs.push(replacement(nodes, end, end, tail));
     start = end + 1;
   }
   session.append(inputs);
   const beforeChars = evs.slice(first, start).reduce((n, ev) => n + charsOfSurfaceEvent(ev), 0);
-  const afterChars = inputs.reduce((n, [, msg]) => n + charsOfMessage(msg), 0);
+  const afterChars = inputs.reduce((n, [type, data]) => n + charsOfSurfaceEvent({ type, data }), 0);
   onDiagnostic({
     event: 'folded', sessionId: session.id, turn, step,
     keys: matches.map(m => m.layer.key), equateArgs: matches.map(m => m.args),
@@ -213,57 +249,20 @@ export function foldPendingEquivalences(session, { now = Date.now(), turn = 0, s
   });
   return { beforeChars, afterChars };
 }
-export function compactEquivalencesIfNeeded(session, config, { incomingMessages = [], now = Date.now(), onDiagnostic = () => {}, tokenMeter, llm } = {}) {
+export function compactEquivalencesIfNeeded(session, config, { incomingMessages = [], now = Date.now(), onDiagnostic = () => {}, tokenMeter, llm, budget, header } = {}) {
   const events = readSessionEvents(session);
   if (hasActiveCompaction(events)) return null;
   const { nodes, surfaceEvents: evs, history } = inspectLayers(session, events);
-  const { visibleLayers, retired } = history;
-  if (!visibleLayers.size || !retired.size) return null;
+  if (!history?.visibleLayers.size) return null;
   const last = lastModelInteractionTime(events);
   const idle = last !== null && now - last >= config.idleMinutes * 60_000;
-  const collect = idle || !!measurePressure({ session, incoming: incomingMessages, evs, config, tokenMeter, llm }).level;
-  const targets = new Map(), removedKeys = [];
-  for (const [seq, item] of visibleLayers) {
-    const index = nodes.indexOf(seq);
-    if (index < 0) continue;
-    let next;
-    if (item.kind === 'equivalence') {
-      const { layer } = item;
-      const active = activeGroups(layer, retired);
-      if (collect && retired.has(layer.key)) {
-        next = active.length ? buildAnchorMessage(active) : null;
-        removedKeys.push(layer.key);
-      } else if (active.length !== (layer.verbatim?.length ?? 0)) {
-        next = buildFocusLayerMessage(layer, now, events, retired);
-      }
-    } else {
-      const active = item.groups.filter(group => !retired.has(group.key));
-      if (active.length !== item.groups.length) {
-        next = active.length ? buildAnchorMessage(active) : null;
-        if (!active.length) removedKeys.push(...item.groups.map(group => group.key));
-      }
-    }
-    if (next === undefined) continue;
-    const current = evs[index].data;
-    if (next && next.content?.[0]?.text === current.content?.[0]?.text && JSON.stringify(next.source) === JSON.stringify(current.source)) continue;
-    targets.set(index, next);
-  }
-  const inputs = [], consumed = new Set();
-  for (const [index, message] of targets) {
-    if (consumed.has(index)) continue;
-    if (message) { inputs.push(replacement(nodes, index, index, message)); continue; }
-    const next = index + 1;
-    if (next < evs.length && !consumed.has(next) && (!targets.has(next) || targets.get(next))) {
-      const neighbor = targets.get(next) ?? { ...evs[next].data, id: randomUUID() };
-      inputs.push(replacement(nodes, index, next, neighbor));
-      consumed.add(next);
-    } else {
-      inputs.push(replacement(nodes, index, index, coveredBy('verbatim')));
-    }
-  }
-  if (!inputs.length) return null;
-  session.append(inputs);
-  const result = { reason: idle ? 'idle' : collect ? 'threshold' : 'supersedes', removedKeys };
+  const stats = measurePressure({ session, incoming: incomingMessages, evs, config, tokenMeter, llm, budget, header });
+  if (!idle && stats.tokens < stats.budget) return null;
+  const plan = planCollection({ ...stats, evs, events, history, idle, config, meter: tokenMeter,
+    measurement: tokenMeter?.measure?.(session, header) });
+  if (!plan) return null;
+  session.append(plan.spans.map(({ start, end, msg }) => replacement(nodes, start, end, msg)));
+  const result = plan.stats;
   onDiagnostic({ event: 'compacted', sessionId: session.id, ...result });
   return result;
 }
@@ -278,18 +277,26 @@ export function createPreStepHandler({ loadConfig, allowed, services = () => ({}
     try { config = loadConfig(); } catch (error) { report('config-error', error); return next(); }
     const time = now();
     try { foldPendingEquivalences(session, { now: time, turn, step, onDiagnostic }); } catch (error) { report('fold-error', error); }
-    try { compactEquivalencesIfNeeded(session, config, { ...services(), incomingMessages: messages, now: time, onDiagnostic }); } catch (error) { report('compact-error', error); }
+    const runtime = services();
+    let route;
+    try {
+      route = await resolveStepBudget({ ...runtime, agent, modelSelection: payload.modelSelection, signal, onDiagnostic });
+      if (!signal?.aborted) compactEquivalencesIfNeeded(session, config, { ...runtime, ...route, incomingMessages: messages, now: time, onDiagnostic });
+    } catch (error) { report('compact-error', error); }
     const decision = await next();
     if (!decision || decision.kind === 'reject' || signal?.aborted) return decision;
     const events = readSessionEvents(session);
     const { nodes, surfaceEvents: evs, lastLayerIdx } = inspectLayers(session, events);
     let incoming = decision.messages ?? [];
     try {
+      if (hasActiveCompaction(events)) return decision;
+      const recovery = recoveryNotice(events, evs, incoming, session);
+      if (recovery) incoming = [...incoming, ...recovery];
       const notice = buildSeqNotice(events, nodes, incoming);
       if (notice) incoming = [...incoming, notice];
-      const state = evaluatePressure({ ...services(), session, incoming, evs, lastLayerIdx, config, onDiagnostic });
+      const state = evaluatePressure({ ...runtime, ...route, session, incoming, evs, lastLayerIdx, config, onDiagnostic });
       if (state) return { ...decision, messages: [...incoming, buildPressureMessage(state)] };
-      if (notice) return { ...decision, messages: incoming };
+      if (notice || recovery) return { ...decision, messages: incoming };
     } catch (error) { report('nudge-error', error); }
     return decision;
   };

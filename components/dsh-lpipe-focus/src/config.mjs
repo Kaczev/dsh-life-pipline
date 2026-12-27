@@ -10,6 +10,7 @@ export const FIELD_BOUNDS = Object.freeze({
   idleMinutes: Object.freeze({ min: 5, max: 1440, default: 60, label: '闲置整理时长' }),
   nudgePercent: Object.freeze({ min: 1, max: 98, default: 70, label: '上下文整理提醒线' }),
   pressurePercent: Object.freeze({ min: 2, max: 99, default: 85, label: '上下文紧迫提醒线' }),
+  targetPercent: Object.freeze({ min: 0.5, max: 97.5, step: 0.5, default: 40, label: '大抛弃回落目标' }),
   nudgeImages: Object.freeze({ min: 1, max: 999, default: 32, label: '图片整理提醒线' }),
   pressureImages: Object.freeze({ min: 2, max: 1000, default: 40, label: '图片紧迫提醒线' }),
 });
@@ -51,14 +52,21 @@ export function normalize(raw, errorCode = 'focus/invalid-config') {
   for (const [key, spec] of Object.entries(FIELD_BOUNDS)) {
     if (!Object.hasOwn(raw, key)) continue;
     const value = raw[key];
-    if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < spec.min || value > spec.max) {
+    if (typeof value !== 'number' || !Number.isSafeInteger(value / (spec.step ?? 1)) || value < spec.min || value > spec.max) {
       throw new FocusConfigError(
         errorCode,
-        `${spec.label}（${key}）必须是 ${spec.min}–${spec.max} 之间的整数。`,
+        `${spec.label}（${key}）必须是 ${spec.min}–${spec.max} 之间的${spec.step ? `${spec.step} 的倍数` : '整数'}。`,
         { field: key, min: spec.min, max: spec.max },
       );
     }
     config[key] = value;
+  }
+  // A legacy nudge can be as low as 1%. Never move that line on upgrade.
+  if (!Object.hasOwn(raw, 'targetPercent')) {
+    config.targetPercent = Math.min(DEFAULT_CONFIG.targetPercent, Math.max(FIELD_BOUNDS.targetPercent.min, config.nudgePercent - 1));
+  }
+  if (config.targetPercent >= config.nudgePercent) {
+    throw new FocusConfigError(errorCode, '大抛弃回落目标必须低于上下文整理提醒线。', { field: 'targetPercent' });
   }
   for (const [nudge, pressure] of [['nudgePercent', 'pressurePercent'], ['nudgeImages', 'pressureImages']]) {
     if (config[nudge] >= config[pressure]) {
@@ -111,7 +119,8 @@ export function saveConfig(patch, root = focusRoot()) {
   }
   // Never overwrite malformed persisted configuration, even when patch would overwrite bad fields.
   const existing = readRawDiskConfig(root);
-  const current = existing === null ? { ...DEFAULT_CONFIG } : normalize(existing, 'focus/corrupt-config');
+  // Resolve legacy defaults against the old warning line, before applying edits.
+  const current = existing === null ? DEFAULT_CONFIG : normalize(existing, 'focus/corrupt-config');
   const next = normalize({ ...current, ...patch }, 'focus/bad-request');
 
   mkdirSync(root, { recursive: true });

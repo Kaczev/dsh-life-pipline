@@ -9,7 +9,7 @@ import { refreshAgentToolScopes } from 'dsh-life-core/main-session';
 import { apply } from '../src/index.js';
 import { DEFAULT_CONFIG, saveConfig } from '../src/config.mjs';
 import { FOCUS_SOURCE_KIND } from '../src/render.mjs';
-import { charsOfMessage } from '../src/surface.mjs';
+import { charsOfMessage, preflightFold } from '../src/surface.mjs';
 import { FOCUS_TOOL_NAME, FocusToolArgsError, collectFocusHistory, validateFocusEquateArgs } from '../src/tools.mjs';
 import { AgentToolRegistry } from '@deepseek-ai/dsh-tools/pipeline';
 
@@ -41,7 +41,7 @@ class FakeSession {
     return this.log.length;
   }
 
-  requestContext() { return { contextWindow: 105536 }; }
+  requestContext() { return { contextWindow: 72_768 }; }
 
   setClock(ms) {
     this._clock = ms;
@@ -576,7 +576,7 @@ test('active compaction lock avoidance, stale pre-seed lock handling, and strict
     assert.match(section.text({ scope: mainAgent }), /focus_equate/);
     assert.equal(section.text({ scope: otherAgent }), '');
     assert.match(section.text({ scope: childAgent }), /focus_equate/);
-    assert.equal((await tool.execute({ context: 'OK', outstanding: [] }, { agent: childAgent })).key, 'f1');
+    assert.equal((await tool.execute({ threads: [{ id: 'child', context: 'OK' }] }, { agent: childAgent })).key, 'f1');
 
     // Non-main session does not fold or nudge
     seedBaseLayer(otherSession);
@@ -691,6 +691,110 @@ function fixture(t, config) {
   return { h, session, agent, check, applyLayer };
 }
 
+test('pending-only updates do not swallow raw conversation or rewrite cached layers', async t => {
+  const { session, applyLayer } = fixture(t);
+  seedBaseLayer(session);
+  await applyLayer({ threads: [{ id: 'analog', context: 'Five questions', pending: 'Await answer' }] });
+  const first = focusEvents(session, 'equivalence')[0];
+  const raw = appendSurface(session, 'user/message', userMsg('Keep this raw message.'));
+  await applyLayer({ threads: [{ id: 'analog', pending: null }] });
+  assert.ok(session.surface.nodes.includes(raw.seq));
+  assert.deepEqual(focusEvents(session, 'equivalence'), [first]);
+  assert.equal(focusEvents(session, 'outstanding').length, 0);
+  await applyLayer({ threads: [{ id: 'physics', context: 'Covered raw history.' }] });
+  assert.ok(!session.surface.nodes.includes(raw.seq));
+  assert.equal(collectFocusHistory(session.snapshotEvents()).currentPending.size, 0);
+  const restored = collectFocusHistory(session.snapshotEvents().filter(e => e.type === 'user/message'));
+  assert.equal(restored.currentPending.size, 0);
+  assert.equal(restored.nextBatch, 4);
+  assert.deepEqual([...restored.layersByKey.keys()], ['analog:1', 'physics:3']);
+});
+
+test('preflight uses the configured compaction policy for the current model', t => {
+  const { session } = fixture(t);
+  session.requestContext = () => ({ contextWindow: 100000 });
+  appendSurface(session, 'system/message', sysMsg('x'.repeat(69000)));
+  appendSurface(session, 'user/message', userMsg('y'.repeat(12000)));
+  const args = { threads: [{ id: 'topic', context: 'Short' }] };
+  appendSurface(session, 'assistant/message', assistantToolCallMsg(1, 1, [{ id: 'fold', name: FOCUS_TOOL_NAME, args }]));
+  const history = collectFocusHistory(session.snapshotEvents());
+  const layer = validateFocusEquateArgs(args, history);
+  const tokenMeter = { estimateMessage: charsOfMessage, measure: () => ({ totalTokens: 82000,
+    nodes: [69000, 12000, 1000].map((tokens, seq) => ({ tokens, seq })) }) };
+  const run = config => preflightFold(session, layer, history, { tokenMeter, compaction: { config } });
+  assert.throws(() => run({}), /exceeds/);
+  assert.doesNotThrow(() => run({ thresholdRatio: 0.85, headroomTokens: 10000 }));
+});
+
+test('100% with no supersedes: short quotes first, then archive older bodies in one batch', async t => {
+  const { session, h, applyLayer, check, agent } = fixture(t);
+  seedBaseLayer(session);
+  const original = appendSurface(session, 'user/message', userMsg('Exact text ' + 'x'.repeat(35000)));
+  await applyLayer({ threads: [
+    { id: 'analog', context: 'Circuit', pending: 'Await five answers', verbatim: [{ note: 'Question', seq: [original.seq] }] },
+    { id: 'physics', context: 'Audit ' + 'a'.repeat(6000) },
+  ] });
+  await check();
+  const first = focusEvents(session, 'equivalence')[0];
+  assert.match(textOf(first), /Circuit[\s\S]+Question[\s\S]+seq \[/);
+  assert.doesNotMatch(textOf(first), /Exact text/);
+  assert.match(textOf(first), /Audit/);
+  for (let i = 1; i <= 4; i++) await applyLayer({ threads: [{ id: 'physics', context: `lesson${i}:` + 'y'.repeat(9000) }] });
+  await check();
+  const visible = session.surface.nodes.map(seq => session.eventAt(seq)).filter(e => e.type === 'user/message').map(textOf).join('\n');
+  assert.ok(visible.length <= 16000);
+  assert.match(visible, /focus_read/);
+  assert.match(visible, /Await five answers/);
+  assert.match(visible, /lesson4/);
+  const tool = h.registeredTools.get('focus_read').tool;
+  const restored = replaySession(session);
+  const read = args => tool.execute(args, { agent: { ...agent, session: restored } });
+  assert.match((await read({ layers: ['physics:1'] })).text, /Audit/);
+  assert.match((await read({ seq: [original.seq] })).text, /Exact text/);
+  assert.match((await read({})).text, /analog/);
+  const page = await read({ thread: 'physics' });
+  assert.match(page.text, /lesson4[\s\S]+More:/);
+  assert.match((await read({ thread: 'physics', offset: 16000 })).text, /lesson2/);
+  const nodes = restored.surface.nodes;
+  await h.runPreStep({ ...agent, session: restored });
+  assert.deepEqual(restored.surface.nodes, nodes);
+});
+
+test('scenario C leaves history to DSH, then announces pending and archive once, without reinflating it', async t => {
+  const { h, session, agent, applyLayer, check } = fixture(t);
+  seedBaseLayer(session);
+  await applyLayer({ threads: [{ id: 'analog', context: 'Detailed lesson', pending: 'Wait for answers' }] });
+  appendSurface(session, 'user/message', userMsg('x'.repeat(41000)));
+  const nodes = session.surface.nodes.slice(1);
+  const result = await h.preStepListeners[0].fn({ agent, messages: [] }, async () => {
+    assert.deepEqual(session.surface.nodes.slice(1), nodes);
+    session.append('user/message', userMsg('Native summary', { kind: 'compact-checkpoint', compactionId: 'abc' }),
+      { surfaceOp: { op: 'replace', startSeq: nodes[0], endSeq: nodes.at(-1) }, sourceEventSeqs: nodes });
+    return { kind: 'enter', messages: [] };
+  });
+  const recovery = result.messages.find(m => m.source.layer === 'recovery');
+  assert.match(recovery.content[0].text, /focus_read[\s\S]+analog/);
+  assert.doesNotMatch(recovery.content[0].text, /Detailed lesson|Wait for answers/);
+  const status = result.messages.find(m => m.source.layer === 'outstanding');
+  assert.match(status.content[0].text, /Wait for answers/);
+  for (const msg of [recovery, status]) appendSurface(session, 'user/message', msg);
+  assert.equal((await check()).messages.some(m => m.source.layer === 'recovery'), false);
+  const restored = replaySession(session);
+  assert.equal((await h.runPreStep({ ...agent, session: restored })).messages.length, 0);
+  const tool = h.registeredTools.get('focus_read').tool;
+  assert.match((await tool.execute({ thread: 'analog' }, { agent: { session: restored } })).text, /Detailed lesson/);
+  const visible = () => session.surface.nodes.slice(1).map(seq => textOf(session.eventAt(seq))).join('\n');
+  await applyLayer({ threads: [{ id: 'analog', pending: 'Await correction' }] });
+  assert.match(visible(), /focus_read[\s\S]+Await correction/);
+  assert.doesNotMatch(visible(), /Wait for answers/);
+  await applyLayer({ threads: [{ id: 'analog', pending: null }] });
+  assert.doesNotMatch(visible(), /Wait for answers|Await correction|outstanding/);
+  assert.match(visible(), /focus_read/);
+  assert.equal((await check()).messages.some(m => m.source.recovered !== undefined), false);
+  await applyLayer({ threads: [{ id: 'analog', context: 'Answers received', pending: null }] });
+  assert.equal(textOf(session.eventAt(session.surface.nodes[1])), 'Native summary');
+});
+
 const point = content => [{ content }];
 const detailList = value => typeof value === 'string' ? point(value) : value;
 const listFields = ['definitions', 'experience', 'conclusions', 'guidance', 'work_done', 'todos', 'next'];
@@ -769,7 +873,7 @@ test('complete tail folds across turns, chat, host updates, skill and parallel r
   appendSurface(session, 'tool/result', toolResultMsg(2, 1, 'sibling', 'Package input'));
   appendSurface(session, 'tool/result', toolResultMsg(2, 1, 'load-skill', 'Read-only audit instructions'));
   post('Continue');
-  const a = { context: 'The user authorized a read-only audit; no publication. The editor reports v2.4 is in staging; this is unverified. Compared both manifests.', outstanding: [] };
+  const a = { threads: [{ id: 'audit', context: 'The user authorized a read-only audit; no publication. The editor reports v2.4 is in staging; this is unverified. Compared both manifests.' }] };
   const tool = h.registeredTools.get(FOCUS_TOOL_NAME).tool;
   appendSurface(session, 'assistant/message', assistantToolCallMsg(2, 2, [{ id: 'first', name: FOCUS_TOOL_NAME, args: a }]));
   const output = await tool.execute(a, { agent });
@@ -778,7 +882,9 @@ test('complete tail folds across turns, chat, host updates, skill and parallel r
   const incoming = [userMsg('Start with the integration package.')];
   assert.deepEqual((await check(incoming)).messages, incoming, 'uncommitted directions keep their place');
   const [first] = focusEvents(session, 'equivalence');
-  assertLayer(first, { ...a, key: output.key, supersedes: [] });
+  assert.equal(first.data.source.key, output.key);
+  assert.deepEqual(first.data.source.threads, [{ ...a.threads[0], key: 'audit:1', supersedes: [] }]);
+  assert.equal(textOf(first), `<equivalence key="audit:1" source="model-history">\n${a.threads[0].context}\n</equivalence>`);
   assert.deepEqual(session.surface.nodes, [system, first.seq]);
   assert.deepEqual(first.sourceEventSeqs, consumed, 'every original tail node is shadowed');
 
@@ -805,7 +911,10 @@ test('a project fold preserves supplied evidence and paused commitments without 
   appendSurface(session, 'user/message', userMsg('We will celebrate together at midnight. Wait until Kaz chooses the video model before making anything.'));
   appendSurface(session, 'assistant/message', assistantTextMsg(1, 2, 'I will wait for Kaz to choose the video model, then we can make it together.'));
   appendSurface(session, 'user/message', userMsg('wake-only-marker', { kind: 'dsh-lpipe-wake', form: 'notice' }));
-  const args = { context: 'Desktop registry rejected maxLength. Unit tests passed; live reload is unverified. Celebrate together at midnight.', outstanding: ['Verify the live tool.', 'Wait for Kaz to choose the video model before making the wallpaper.'] };
+  const args = { threads: [
+    { id: 'registry', context: 'Desktop registry rejected maxLength. Unit tests passed; live reload is unverified.', pending: 'Verify the live tool.' },
+    { id: 'wallpaper', context: 'Celebrate together at midnight.', pending: 'Wait for Kaz to choose the video model before making the wallpaper.' },
+  ] };
   const id = `recent-${session.seq}`;
   const step = session.seq;
   appendSurface(session, 'assistant/message', assistantToolCallMsg(1, step, [{ id, name: FOCUS_TOOL_NAME, args }]));
@@ -818,15 +927,23 @@ test('a project fold preserves supplied evidence and paused commitments without 
   await check();
   const [folded] = focusEvents(session, 'equivalence');
   assert.deepEqual(result.meta, {});
-  assert.equal(folded.data.source.context, args.context);
+  const contexts = event => event.data.source.threads.map(row => row.context);
+  assert.deepEqual(contexts(folded), args.threads.map(row => row.context));
+  for (const { context, pending } of args.threads) {
+    assert.ok(textOf(folded).includes(context));
+    assert.ok(!textOf(folded).includes(pending), 'pending belongs to the tail, not the cached layer');
+  }
   assert.doesNotMatch(textOf(folded), /recent-dialogue|Long old note|I will wait|wake-only-marker/);
   const restored = replaySession(session);
-  assert.equal(focusEvents(restored, 'equivalence')[0].data.source.context, args.context);
-  assert.deepEqual(focusEvents(restored, 'outstanding')[0].data.source.entries.map(e => e.content), args.outstanding);
+  assert.deepEqual(focusEvents(restored, 'equivalence')[0], folded);
+  assert.deepEqual(focusEvents(restored, 'outstanding')[0].data.source.entries.map(e => e.content), args.threads.map(row => `${row.id}: ${row.pending}`));
 
   appendRead(restored, `later-read-${restored.seq}`, 'Earlier tool output. '.repeat(2000));
   appendSurface(restored, 'user/message', userMsg('A later turn still belongs to this conversation.'));
-  const nextArgs = { context: 'The shared project and celebration remain meaningful.', outstanding: [] };
+  const nextArgs = { threads: [
+    { id: 'registry', context: 'Verified the shared project.', pending: null },
+    { id: 'wallpaper', context: 'The celebration remains meaningful.', pending: null },
+  ] };
   const nextId = `recent-${restored.seq}`;
   const nextStep = restored.seq;
   appendSurface(restored, 'assistant/message', assistantToolCallMsg(2, nextStep, [{ id: nextId, name: FOCUS_TOOL_NAME, args: nextArgs }]));
@@ -836,7 +953,8 @@ test('a project fold preserves supplied evidence and paused commitments without 
   appendSurface(restored, 'tool/result', nextResult);
   await h.runPreStep({ id: restored.id, session: restored });
   const layers = focusEvents(restored, 'equivalence');
-  assert.deepEqual(layers.map(event => event.data.source.context), [args.context, nextArgs.context]);
+  assert.deepEqual(layers.map(contexts), [args, nextArgs].map(batch => batch.threads.map(row => row.context)));
+  assert.deepEqual(layers[0], folded);
   assert.equal(focusEvents(restored, 'outstanding').length, 0);
   for (const event of layers) assert.doesNotMatch(textOf(event), /recent-dialogue|A later turn/);
 });
@@ -1084,7 +1202,7 @@ test('a changed definition keeps both meanings in order until a later layer expl
   const prompt = h.sections[0].text({ scope: { id: session.id, session } });
   assert.match(prompt, /substantial history/i);
   const tool = h.registeredTools.get(FOCUS_TOOL_NAME).tool;
-  assert.match(tool.description, /Earlier layers remain unless superseded/i);
+  assert.match(tool.description, /Earlier layers remain unless explicitly superseded/i);
   const first = { key: 'launch-in-design', supersedes: [], definitions: point('In design, launch means the first internal demo.') };
   const second = { key: 'launch-in-ops', supersedes: [], definitions: point('In operations, launch means public availability.'), next: point('Ask which audience is in scope.') };
   await applyLayer(first);
@@ -1108,10 +1226,13 @@ test('a changed definition keeps both meanings in order until a later layer expl
   await h.runPreStep(agent);
   assert.deepEqual(focusEvents(restored, 'equivalence').map(e => e.data.source.key), [first.key, second.key, current.key]);
   await h.runPreStep(agent, pressure);
+  assert.deepEqual(restored.surface.nodes.slice(0, 3), [head, a.seq, b.seq], 'critical warning alone leaves the cache prefix untouched');
+  const previous = focusEvents(restored, 'equivalence').at(-1);
+  h.setNow(h.getNow() + 61 * 60000);
+  await h.runPreStep(agent);
   const [survivor] = focusEvents(restored, 'equivalence');
-  const marker = restored.surface.nodes[1];
-  assert.equal(restored.eventAt(marker).data.source?.layer, 'covered');
-  assert.deepEqual(restored.surface.nodes, [head, marker, survivor.seq]);
+  assert.deepEqual(survivor.sourceEventSeqs, [a.seq, b.seq, previous.seq]);
+  assert.deepEqual(restored.surface.nodes, [head, survivor.seq]);
   assertLayer(survivor, current);
   assert.deepEqual(restored.eventAt(a.seq), a);
   assert.deepEqual(restored.eventAt(b.seq), b);
@@ -1164,22 +1285,34 @@ test('idle and pressure remove only explicitly superseded layers, preserving ful
     await t.test(trigger, async t => {
       const { h, session, check, applyLayer } = fixture(t, { idleMinutes: 5, ...testPressure });
       const [head] = seedBaseLayer(session);
-      const a = layer('original-location', 'The first manifest was under src.');
+      const a = layer('original-location', 'The first manifest was under src.' + ' prior'.repeat(4300));
       const keep = layer('original-constraints', 'Keep intact: ' + 'x'.repeat(4700) + ' END_OF_RECORD', { work_done: 'Captured the original constraints.' });
       const b = layer('temp-location', 'An intermediate manifest used tmp/.');
       const current = layer('verified-location', 'The current manifest is under pkg/.', { supersedes: [a.key, b.key], next: point('Run the audit without editing.') });
       for (const args of [a, keep, b, current]) await applyLayer(args);
+      const [retiredA, kept, retiredB, last] = focusEvents(session, 'equivalence');
       assert.deepEqual(focusEvents(session, 'equivalence').map(e => e.data.source.key), [a.key, keep.key, b.key, current.key], 'ordinary folds stack even explicitly covered layers until cleanup');
       const tail = appendSurface(session, 'user/message', userMsg('Do not edit.'));
       session.append('turn/end', { turn: 1, reason: { kind: 'completed' } });
-      const incoming = trigger === 'pressure' ? [userMsg('z'.repeat(33000))] : [];
+      // 72,768 context minus 32,768 headroom, at one test token per character.
+      const remaining = 40_000 - session.surface.nodes.reduce((n, seq) => {
+        const event = session.eventAt(seq);
+        return n + charsOfMessage(event.type === 'user/message' ? event.data : event.data.message);
+      }, 0);
+      const incoming = trigger === 'pressure' ? [userMsg('z'.repeat(remaining))] : [];
+      if (trigger === 'pressure') {
+        const prefix = session.surface.nodes;
+        await check([userMsg('z'.repeat(remaining - 1))]);
+        assert.deepEqual(session.surface.nodes, prefix, 'one token below the host threshold keeps every layer');
+      }
       if (trigger === 'idle') h.setNow(h.getNow() + 6 * 60000);
       await check(incoming);
       const active = focusEvents(session, 'equivalence');
       assert.deepEqual(active.map(e => e.data.source.key), [keep.key, current.key]);
       assertLayer(active[0], keep);
       assertLayer(active[1], current);
-      assert.deepEqual(session.surface.nodes, [head, ...active.map(e => e.seq), tail.seq], 'head and raw tail retain their original identities');
+      assert.deepEqual(active.map(event => event.sourceEventSeqs), [[retiredA.seq, kept.seq], [retiredB.seq, last.seq]]);
+      assert.deepEqual(session.surface.nodes, [head, ...active.map(e => e.seq), tail.seq]);
       const restored = replaySession(session);
       const gen = restored.surface.replaceGeneration;
       await h.runPreStep({ id: restored.id, session: restored }, incoming);
@@ -1191,7 +1324,7 @@ test('idle and pressure remove only explicitly superseded layers, preserving ful
 test('large discard migrates exact grouped messages to an in-place source anchor and Focus reads them later', async t => {
   const { h, session, check } = fixture(t, { idleMinutes: 5 });
   seedBaseLayer(session);
-  const originalUser = appendSurface(session, 'user/message', userMsg('The approved scene list must remain exact.', { kind: 'dsh-lpipe-memory', form: 'context' }));
+  const originalUser = appendSurface(session, 'user/message', userMsg('The approved scene list must remain exact.'));
   const originalAssistant = session.append('assistant/message', assistantTextMsg(1, 1, 'Keep the eight scenes and their order.'), { surfaceOp: 'append' });
   const first = { context: 'Theme planning continues.', outstanding: [], verbatim: [
     { note: 'approved theme proposal', seq: [originalUser.seq, originalAssistant.seq] },
@@ -1236,7 +1369,7 @@ test('low-space notices do not evict or truncate valid layers and are deduplicat
   const record = layer('full-result', 'a'.repeat(7000) + ' EXACT_END', { work_done: point('Verified the full record.') });
   await applyLayer(record);
   const [conclusion] = focusEvents(session, 'equivalence');
-  const input = userMsg('z'.repeat(33000));
+  const input = userMsg('z'.repeat(32000));
   const decision = await check([input]);
   assert.equal(decision.messages[0], input);
   const notices = decision.messages.filter(m => m.source?.kind === FOCUS_SOURCE_KIND && m.source.layer === 'pressure');
@@ -1252,15 +1385,32 @@ test('low-space notices do not evict or truncate valid layers and are deduplicat
   assertLayer(focusEvents(restored, 'equivalence')[0], record);
 });
 
-test('the public tool requires context and a complete outstanding snapshot', t => {
+test('unfolded input alone over budget leaves even retired layers in place for the native compactor', async t => {
+  const { session, check, applyLayer } = fixture(t);
+  seedBaseLayer(session);
+  await applyLayer(layer('early', 'older text'.repeat(700)));
+  await applyLayer(layer('latest', 'Only this one is current.', { supersedes: ['early'] }));
+  const before = session.surface.nodes;
+  const input = userMsg('x'.repeat(41000));
+  const decision = await check([input]);
+  assert.equal(decision.kind, 'enter');
+  assert.equal(decision.messages[0], input);
+  assert.deepEqual(session.surface.nodes, before);
+  assert.deepEqual(focusEvents(session, 'archive'), []);
+});
+
+test('the public tool requires threads and rejects stale global snapshots and malformed entries', t => {
   const { h } = fixture(t);
   assert.deepEqual([...h.registeredTools.keys()], ['focus_equate', 'focus_read']);
   const parameters = h.registeredTools.get(FOCUS_TOOL_NAME).tool.parameters;
-  assert.deepEqual(Object.keys(parameters.properties), ['outstanding', 'context', 'verbatim', 'images', 'supersedes']);
-  assert.deepEqual(parameters.required, ['outstanding', 'context']);
+  assert.deepEqual(Object.keys(parameters.properties), ['threads', 'images']);
+  assert.deepEqual(parameters.required, ['threads']);
+  assert.deepEqual(Object.keys(parameters.properties.threads.items.properties), ['id', 'context', 'pending', 'verbatim', 'supersedes']);
+  assert.throws(() => validateFocusEquateArgs({ context: 'Checked.', outstanding: [] }), FocusToolArgsError);
   for (const extra of [{ context: '' }, { context: '\n\t' }, { context: 'bad\x00char' }, { key: 'old' }, { next: [] }, { objective: 'obsolete' },
     { outstanding: [null] }, { outstanding: [' '] }, { outstanding: 'ship' }, { supersedes: null }, { supersedes: [12] }, { supersedes: ['missing'] },
-  ]) assert.throws(() => validateFocusEquateArgs({ context: 'Checked.', outstanding: [], ...extra }), FocusToolArgsError);
+    { pending: '' }, { pending: ['invalid'] }, { pending: true }, { id: 'bad--id' },
+  ]) assert.throws(() => validateFocusEquateArgs({ threads: [{ id: 'review', context: 'Checked.', ...extra }] }), FocusToolArgsError);
 });
 
 test('a new fold preserves verified scope and only the promised delivery through replay and cleanup', async t => {
@@ -1416,8 +1566,33 @@ test('a later collision cannot change a saved selection and a new ambiguous call
   appendSurface(session, 'user/message', withPhotos(userMsg('later'), 'deadbeefb'));
   assert.deepEqual(collectFocusHistory(session.snapshotEvents()).currentImages, [hash('deadbeefa')]);
   const tool = h.registeredTools.get(FOCUS_TOOL_NAME).tool;
-  await assert.rejects(tool.execute({ context: 'ambiguous', outstanding: [], images: ['deadbeef'] }, { agent }), /deadbeefa, deadbeefb/);
+  await assert.rejects(tool.execute({ threads: [{ id: 'art', context: 'ambiguous' }], images: ['deadbeef'] }, { agent }), /deadbeefa, deadbeefb/);
   assert.deepEqual(collectFocusHistory(session.snapshotEvents()).currentImages, [hash('deadbeefa')]);
+});
+
+test('three prompt updates preserve their exact order and provenance without visible fold markers', async t => {
+  const { session, applyLayer } = fixture(t);
+  const [head] = seedBaseLayer(session);
+  const updates = ['team', 'removed', 'enabled'].map(name => {
+    appendSurface(session, 'user/message', userMsg(`before ${name}`));
+    const update = sysMsg(name);
+    update.message.source.sections = [{ name, state: 'active', order: 1, contentIndex: 0 }];
+    return appendSurface(session, 'system/message', update);
+  });
+  await applyLayer({ threads: [{ id: 'check', context: 'One account.' }] });
+  for (const s of [session, replaySession(session)]) {
+    const nodes = s.surface.nodes.map(n => s.eventAt(n));
+    assert.equal(nodes[0].seq, head);
+    assert.equal(nodes.length, 5);
+    assert.equal(nodes.at(-1).data.source.layer, 'equivalence');
+    for (const [i, original] of updates.entries()) {
+      const copy = nodes[i + 1];
+      assert.equal(copy.type, 'system/message');
+      assert.deepEqual(copy.data, { ...original.data, message: { ...original.data.message, id: copy.data.message.id } });
+      assert.equal(copy.sourceEventSeqs.at(-1), original.seq);
+      assert.deepEqual(s.eventAt(original.seq), original);
+    }
+  }
 });
 
 test('a real tool receipt retains only selected blocks across replay, protected prompt updates, cleanup and clear', async t => {
@@ -1438,26 +1613,30 @@ test('a real tool receipt retains only selected blocks across replay, protected 
     if (args.images) assert.ok(result.meta.imageIds.every(value => /^sha256:[a-f0-9]{64}$/.test(value)));
     appendSurface(s, 'tool/result', result);
     await h.runPreStep({ session: s });
-    assert.equal(s.surface.nodes.includes(anchor.seq), true);
+    const updates = s.surface.nodes.map(n => s.eventAt(n)).filter(e => e.type === 'system/message' && e.data.message.source.sections?.length);
+    assert.equal(updates.length, 1);
+    assert.deepEqual(updates[0].data.message.content, anchor.data.message.content);
+    assert.equal(updates[0].sourceEventSeqs.at(-1), anchor.seq);
     assert.equal(focusEvents(s, 'equivalence').at(-1).data.source.key, receipt.key);
     return s.surface.nodes.flatMap(n => {
       const ev = s.eventAt(n);
       return (ev.data.content ?? ev.data.message.content).filter(b => b.type === 'image').map(b => b.attachment.attachmentId);
     });
   };
-  assert.deepEqual(await fold(session, { context: 'two images', images: ['cccccccc', hash('a')], outstanding: ['deliver'] }), [hash('c'), hash('a')]);
+  const art = (context, extra = {}) => ({ id: 'art', pending: 'deliver', context, ...extra });
+  assert.deepEqual(await fold(session, { threads: [art('two images')], images: ['cccccccc', hash('a')] }), [hash('c'), hash('a')]);
   assert.deepEqual(focusEvents(session, 'references')[0].data.content.map(b => b.type), ['text', 'image', 'image']);
   const restored = replaySession(session);
-  assert.deepEqual(await fold(restored, { context: 'retain', outstanding: ['deliver'] }), [hash('c'), hash('a')]);
-  assert.deepEqual(focusEvents(restored, 'references')[0].data.source.entries, point('deliver'));
-  assert.deepEqual(await fold(restored, { context: 'change', outstanding: ['deliver'], images: ['bbbbbbbb'], supersedes: ['f1', 'f2'] }), [hash('b')]);
+  assert.deepEqual(await fold(restored, { threads: [art('retain')] }), [hash('c'), hash('a')]);
+  assert.deepEqual(focusEvents(restored, 'references')[0].data.source.entries, point('art: deliver'));
+  assert.deepEqual(await fold(restored, { threads: [art('change', { supersedes: ['art:1', 'art:2'] })], images: ['bbbbbbbb'] }), [hash('b')]);
   h.setNow(h.getNow() + 6 * 60000);
   await h.runPreStep({ session: restored });
   assert.deepEqual(focusEvents(restored, 'equivalence').map(e => e.data.source.key), ['f3']);
   assert.deepEqual(focusEvents(restored, 'references').map(e => e.data.source.images), [[hash('b')]]);
-  assert.deepEqual(await fold(restored, { context: 'clear', outstanding: ['deliver'], images: [] }), []);
-  assert.deepEqual(focusEvents(restored, 'outstanding')[0].data.source.entries, point('deliver'));
-  assert.deepEqual(await fold(replaySession(restored), { context: 'still empty', outstanding: ['deliver'] }), []);
+  assert.deepEqual(await fold(restored, { threads: [art('clear')], images: [] }), []);
+  assert.deepEqual(focusEvents(restored, 'outstanding')[0].data.source.entries, point('art: deliver'));
+  assert.deepEqual(await fold(replaySession(restored), { threads: [art('still empty')] }), []);
 });
 
 test('bad IDs, missing files, excessive cost and replayed invalid references never authorize a replacement', async t => {
@@ -1465,16 +1644,17 @@ test('bad IDs, missing files, excessive cost and replayed invalid references nev
   seedBaseLayer(session);
   appendSurface(session, 'user/message', withPhotos(userMsg('small'), '0'));
   const tool = h.registeredTools.get(FOCUS_TOOL_NAME).tool;
-  await assert.rejects(tool.execute({context: 'missing', outstanding: [], images: ['00000000']}, {agent}), /unavailable/);
-  await assert.rejects(tool.execute({context: 'short', outstanding: [], images: ['0000000']}, {agent}), /array of image IDs/);
+  const threads = [{ id: 'art', context: 'image validation' }];
+  await assert.rejects(tool.execute({ threads, images: ['00000000'] }, { agent }), /unavailable/);
+  await assert.rejects(tool.execute({ threads, images: ['0000000'] }, { agent }), /array of image IDs/);
   for (const images of [null, 'I1', ['I0'], ['I1', 'I1'], ['I99'], ['I1'], ['a.png'], [5]]) {
-    await assert.rejects(tool.execute({ context: 'bad', outstanding: [], images }, { agent }), FocusToolArgsError);
+    await assert.rejects(tool.execute({ threads, images }, { agent }), FocusToolArgsError);
   }
   appendCheckpoint(session, 'bad', { context: 'invalid', images: ['eeeeeeee'] });
   appendSurface(session, 'user/message', withPhotos(userMsg('later'), 'e'));
   await check();
   assert.deepEqual(focusEvents(session, 'equivalence'), []);
-  const args = { context: 'larger'.repeat(500), outstanding: [] };
+  const args = { threads: [{ id: 'art', context: 'larger'.repeat(500) }] };
   appendSurface(session, 'assistant/message', assistantToolCallMsg(1, 3, [{ id: 'long', name: FOCUS_TOOL_NAME, args }]));
   await assert.rejects(tool.execute(args, { agent }), /would not shrink/);
   assert.deepEqual(focusEvents(session, 'equivalence'), []);
