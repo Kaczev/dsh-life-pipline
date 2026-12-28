@@ -334,7 +334,12 @@ function LpipeSettingsPage({ renderSlot, rpcCall, openSession, close }) {
       h('div', { style: { display: 'flex', flexDirection: 'column', gap: 20 } }, body)));
 }
 
-const LP_MARK_MASK = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><path d="M32 5H25A22.5 22.5 0 0 0 2.5 27.5A22.5 22.5 0 0 0 25 50H32Z"/><path d="M12 45L12 56.2C12 58.3 13.4 59.5 15.3 59.5C17 59.5 18.3 58 19.3 56.6L26.5 50L28 50L28 45Z"/><path d="M32 5H39A22.5 22.5 0 0 1 61.5 27.5A22.5 22.5 0 0 1 39 50H32Z M33.59 10.11H39A17.39 17.39 0 0 1 56.39 27.5A17.39 17.39 0 0 1 39 44.89H33.59Z" fill-rule="evenodd"/></svg>');
+function MainSessionIcon() {
+  return h('svg', { width: 14, height: 14, viewBox: '0 0 24 24', 'aria-hidden': true, style: { flex: 'none' },
+    fill: 'none', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round' },
+    h('path', { d: 'M2.992 16.342a2 2 0 0 1 .094 1.167l-1.065 3.29a1 1 0 0 0 1.236 1.168l3.413-.998a2 2 0 0 1 1.099.092a10 10 0 1 0-4.777-4.719' }),
+    h('path', { d: 'M7.828 13.07A3 3 0 0 1 12 8.764a3 3 0 0 1 5.004 2.224a3 3 0 0 1-.832 2.083l-3.447 3.62a1 1 0 0 1-1.45-.001z' }));
+}
 
 async function chooseMainSession(rpcCall, sessionId) {
   const result = await rpcCall('pipeline.config.save', { mainSessionId: sessionId });
@@ -352,7 +357,7 @@ function MainSessionMenuItem({ sessionId, useMenuOpenState, rpcCall }) {
   const current = main === sessionId;
   return h('div', null,
     h('button', { type: 'button', role: 'menuitem', disabled: busy || current,
-      style: { display: 'flex', alignItems: 'center', gap: '8px', width: '100%', minHeight: '28px', boxSizing: 'border-box', padding: '6px 8px', border: 'none', borderRadius: '6px', background: hover ? COLORS.soft : 'transparent', color: COLORS.text, font: 'inherit', fontSize: '13px', lineHeight: '20px', textAlign: 'left', cursor: busy || current ? 'default' : 'pointer', opacity: busy || current ? 0.6 : 1 },
+      style: { display: 'flex', alignItems: 'center', gap: '6px', width: '100%', boxSizing: 'border-box', padding: '7px 8px', border: 'none', borderRadius: '6px', background: hover ? COLORS.soft : 'transparent', color: COLORS.text, font: 'inherit', fontSize: '13px', lineHeight: '20px', textAlign: 'left', cursor: busy || current ? 'default' : 'pointer', opacity: busy || current ? 0.6 : 1 },
       onMouseEnter: () => setHover(true), onMouseLeave: () => setHover(false), onFocus: () => setHover(true), onBlur: () => setHover(false),
       onClick: async () => {
         if (busy || current) return;
@@ -361,7 +366,7 @@ function MainSessionMenuItem({ sessionId, useMenuOpenState, rpcCall }) {
         catch (cause) { setError(cause.message); }
         finally { setBusy(false); }
       },
-    }, h('span', { 'aria-hidden': true, style: { width: 16, height: 16, flex: 'none', display: 'block', background: 'currentColor', mask: `url("${LP_MARK_MASK}") center / contain no-repeat`, WebkitMask: `url("${LP_MARK_MASK}") center / contain no-repeat` } }),
+    }, MainSessionIcon(),
     h('span', null, busy ? '正在设置…' : current ? '已是 LP 主对话' : '设为 LP 主对话')),
     error ? h('p', { role: 'alert', style: { margin: '4px 12px 8px', maxWidth: 260, fontSize: 12, color: COLORS.danger } }, error) : null);
 }

@@ -148,9 +148,13 @@ test('LP menu saves the clicked row and updates the mark only after success', as
   assert.equal(button.props.role,'menuitem');
   assert.equal(button.props.style.fontSize,'13px');
   assert.equal(button.props.style.lineHeight,'20px');
-  assert.equal(button.props.style.padding,'6px 8px');
-  assert.equal(button.props.style.gap,'8px');
-  assert.equal(button.children[0].props.style.width,16);
+  assert.equal(button.props.style.padding,'7px 8px');
+  assert.equal(button.props.style.gap,'6px');
+  const icon = button.children[0].props;
+  assert.equal(icon.width,14);
+  assert.equal(icon.height,14);
+  assert.equal(icon.fill,'none');
+  assert.equal(icon.stroke,'currentColor');
   assert.equal(button.children[1].children[0],'设为 LP 主对话');
   await button.props.onClick();
   assert.deepEqual(calls,[['pipeline.config.save','new']]);
