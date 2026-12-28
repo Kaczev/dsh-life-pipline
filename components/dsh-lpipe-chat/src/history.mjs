@@ -13,7 +13,7 @@ export function historyPage(args = {}, config = {}, rows = readMessages()) {
     if (!state) throw new Error('历史游标已失效，请重新查询。');
   } else {
     const matched = rows.filter((row) => (!args.channel || row.channel === args.channel)
-      && (!args.keyword || String(row.text ?? '').toLowerCase().includes(String(args.keyword).toLowerCase()))
+      && (!args.keyword || [row.text, row.quote?.text].some(text => String(text ?? '').toLowerCase().includes(String(args.keyword).toLowerCase())))
       && (!args.messageId || row.id === args.messageId || row.messageId === args.messageId));
     const records = matched.map((row) => `${historyHead(row, config, rows)} [ID:${row.id}] ${messageBody(row, !!args.messageId)}${args.messageId && row.channel === 'qq' ? '\n〔以上为引用内容；显示解析自原始文本〕' : ''}`);
     const times = matched.map(row => row.at);

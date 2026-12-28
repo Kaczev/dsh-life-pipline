@@ -3,7 +3,7 @@ import { inboundHead } from './identity.mjs';
 import { randomUUID } from 'node:crypto';
 import { stampFor } from 'dsh-life-core/clock';
 
-import { messageBody, outputLimit, utf8Head } from './content.mjs';
+import { currentBody, quoteBody, outputLimit, utf8Head } from './content.mjs';
 
 /**
  * Two holders in front of one notice.
@@ -170,7 +170,7 @@ export class InboundGateway {
     this.#imageOrigins = [];
     let imageBytes = 0; let omitted = 0; let deferredRemainder = false;
     for (const row of batch) {
-      for (const image of row.images ?? []) {
+      for (const [index, image] of (row.images ?? []).entries()) {
         if (deferredRemainder) { omitted++; continue; }
         if (imageBytes + (image.bytes || 0) > budget) { omitted++; continue; }
         if (budget - imageBytes <= 0) { omitted++; continue; }
@@ -181,7 +181,8 @@ export class InboundGateway {
         if (imageBytes + size > budget) { omitted++; continue; }
         imageBytes += size;
         wanted.push(loaded);
-        this.#imageOrigins.push({ channel: row.channel, senderName: row.senderName || '', senderId: row.senderId || '', conversationKind: row.conversationKind, conversationId: row.conversationId || '' });
+        const quoted = row.quote && index >= row.quote.imageStart;
+        this.#imageOrigins.push({ channel: row.channel, senderName: quoted ? '引用消息' : row.senderName || '', senderId: quoted ? '' : row.senderId || '', conversationKind: row.conversationKind, conversationId: row.conversationId || '' });
       }
     }
     const omittedNote = omitted ? `（另有 ${omitted} 张图片未附加（超出共享大小上限、下载失败或链接已过期）。用 chat_history 查找这些消息的图片 ID，再按图片 ID 查看。）` : '';
@@ -208,7 +209,7 @@ export class InboundGateway {
     const config = this.#getConfig();
     return batch.map((row) => {
       const { head, ownerMatch } = inboundHead(row, config);
-      return { head, ownerMatch, text: messageBody(row), at: row.at, images: row.images ?? [] };
+      return { head, ownerMatch, text: currentBody(row), quote: quoteBody(row), at: row.at, images: row.images ?? [] };
     }).reduce((lines, row) => {
       // WeChat shows a time only when the conversation paused; a burst reads as
       // one block. The stamp sits on its own line so the notice keeps its shape.
@@ -222,6 +223,8 @@ export class InboundGateway {
        lines.push(`${row.ownerMatch ? '(Owner)' : ''}[${row.head}] ${body}`);
        const original = batch[this.#origins.length];
        this.#origins.push({ start, end: lines.join('\n').length, channel: original.channel, senderName: original.senderName || '', senderId: original.senderId || '', conversationKind: original.conversationKind, conversationId: original.conversationId || '' });
+      // Keep historical text visible, outside the current speaker's recall span.
+      if (row.quote) lines.push(row.quote);
       const parsed = Date.parse(row.at);
       if (Number.isFinite(parsed)) this.#lastAt = parsed;
       return lines;

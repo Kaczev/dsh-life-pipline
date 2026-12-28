@@ -5,9 +5,9 @@ import {
   createWeixinApi,
   extractWeixinImages,
   extractWeixinText,
-  splitWeixinText,
   weixinMessageId,
 } from './vendor/weixin-api.mjs';
+import { WeixinReplyOutbox } from './reply-outbox.mjs';
 import { MAX_IMAGE_BYTES, toInboundImage } from '../images.mjs';
 
 const defaultApi = createWeixinApi();
@@ -15,10 +15,12 @@ const TERMINAL = new Set(['connected', 'failed', 'expired', 'cancelled']);
 const LOGIN_POLL_MS = 2_000;
 const LOGIN_TTL_MS = 5 * 60_000;
 
-/**
- * The WeChat half of the channel layer: iLink official bot protocol, driven
- * directly instead of through dsh-im. Only text is handled in this version.
- */
+function sameAccount(a, b) {
+  return a?.botToken === b.botToken && a.baseUrl === b.baseUrl
+    && a.accountId === b.accountId && a.ownerUserId === b.ownerUserId;
+}
+
+/** Direct iLink transport. No conversation state crosses account changes. */
 export class WeixinChannel {
   #api;
   #fetchImpl;
@@ -29,11 +31,8 @@ export class WeixinChannel {
   #runningCredentials = null;
   #login = null;
   #status = { connected: false, accountId: '', ownerUserId: '', lastError: '' };
-  // iLink carries a per-conversation `context_token` on every inbound message.
-  // A send that lacks a live one is accepted by the provider and then dropped,
-  // so the newest token seen for a conversation is the only safe one to reuse.
-  #contextTokens = new Map();
-  #tokenOwner = '';
+  #outbox;
+  #outboxCredentials;
 
   constructor({ config, onInbound, log, api = defaultApi, fetchImpl = fetch }) {
     this.#api = api;
@@ -69,17 +68,10 @@ export class WeixinChannel {
     const { botToken, baseUrl } = credentials;
     if (this.#running) {
       const previous = this.#runningCredentials;
-      if (this.#status.connected && previous?.botToken === botToken
-        && previous?.baseUrl === baseUrl && previous?.accountId === credentials.accountId
-        && previous?.ownerUserId === credentials.ownerUserId) return true;
+      if (this.#status.connected && sameAccount(previous, credentials)) return true;
       await this.stop();
     }
-    // Credentials that changed mean every captured token belongs to a bot that
-    // no longer exists: keeping them would produce silent drops, not errors.
-    if (this.#tokenOwner !== botToken) {
-      this.#contextTokens.clear();
-      this.#tokenOwner = botToken;
-    }
+    this.#replies(credentials);
     const controller = new AbortController();
     this.#running = controller;
     this.#runningCredentials = credentials;
@@ -153,7 +145,9 @@ export class WeixinChannel {
     const images = await this.#imagesOf(message, signal);
     const fileItems = (message.item_list ?? []).filter((item) => item.file_item);
     if ((!text && images.length === 0 && fileItems.length === 0) || !senderId) return;
-    const { ownerUserId } = this.#credentials();
+    const credentials = this.#credentials();
+    if (signal.aborted || !sameAccount(this.#runningCredentials, credentials)) return;
+    const { ownerUserId } = credentials;
     if (this.#config().ownerOnly) {
       // An unknown owner is not permission to accept everyone.
       if (!ownerUserId) {
@@ -166,10 +160,10 @@ export class WeixinChannel {
       }
     }
     const contextToken = String(message.context_token ?? '').trim();
-    if (contextToken) {
-      this.#contextTokens.set(senderId, contextToken);
-      if (!this.#tokenOwner) this.#tokenOwner = this.#credentials().botToken;
-    }
+    const messageId = weixinMessageId(message);
+    const plainText = message.item_list?.length === 1 && message.item_list[0].text_item
+      && !message.item_list[0].ref_msg ? text : '';
+    if (!this.#replies(credentials).receive(senderId, contextToken, messageId, plainText)) return;
     this.#onInbound({
       channel: 'weixin',
       channelLabel: '微信',
@@ -181,7 +175,7 @@ export class WeixinChannel {
       files: fileItems.map((item) => registerFile('weixin', item.file_item)),
       images,
       at: new Date(Number(message.create_time_ms) || Date.now()).toISOString(),
-      messageId: weixinMessageId(message),
+      messageId,
       contextToken: String(message.context_token ?? ''),
     });
   }
@@ -194,52 +188,62 @@ export class WeixinChannel {
     return (message?.item_list ?? []).filter(item => item.image_item).map((item, index) => ({ name: index ? `image-${index + 1}` : 'image', remote: { channel: 'weixin', imageItem: item.image_item } }));
   }
 
-  async sendMedia(file, kind, { targetId } = {}) {
-    if (!['image', 'file'].includes(kind)) throw new Error('微信暂不支持原生表情发送；请选择明确的 image 或 file。');
-    const { botToken, baseUrl } = this.#credentials();
-    if (typeof targetId !== 'string' || !targetId.trim() || targetId !== targetId.trim()) throw new Error('WeChat targetId is required');
-    if (!botToken) throw new Error('WeChat is not connected yet');
-    const result = await this.#api[kind === 'image' ? 'sendImage' : 'sendFile']({
-      baseUrl, token: botToken, toUserId: targetId, file,
-      contextToken: this.#contextTokens.get(targetId) || '',
+  #replies(credentials) {
+    if (this.#outbox && sameAccount(this.#outboxCredentials, credentials)) return this.#outbox;
+    this.#outbox?.close();
+    this.#outboxCredentials = credentials;
+    const { botToken, baseUrl } = credentials;
+    const outbox = new WeixinReplyOutbox({
+      warn: reason => {
+        if (this.#outbox !== outbox) return;
+        this.#status = { ...this.#status, lastError: reason };
+        this.#log.warn?.(`[life-chat] ${reason}`);
+      },
+      deliver: async ({ kind, text, file }, toUserId, contextToken, signal) => {
+        signal.throwIfAborted();
+        if (!sameAccount(credentials, this.#credentials())) throw new Error('微信账号已变更，发送已取消。');
+        const method = { image: 'sendImage', video: 'sendVideo', file: 'sendFile', text: 'sendText' }[kind];
+        try {
+          const result = await this.#api[method]({
+            baseUrl, token: botToken, toUserId, contextToken, signal,
+            ...(kind === 'text' ? { text } : { file }),
+          });
+          return result?.providerMessageIds ?? (result?.messageId ? [result.messageId] : []);
+        } catch (error) {
+          if (signal.aborted || this.#outbox !== outbox) throw error;
+          const raw = String(error?.message ?? error);
+          const reason = contextToken ? raw : `${raw}（没有可用的 context_token，请让对方先在微信里发一条。）`;
+          // A send-level quota refusal doesn't prove that polling is broken.
+          const disconnected = error?.code === 'stale-token' || String(error?.providerCode) === '-14'
+            || (!contextToken && kind === 'text' && !error?.code);
+          this.#status = { ...this.#status, ...(disconnected ? { connected: false } : {}), lastError: reason };
+          throw new Error(reason, { cause: error });
+        }
+      },
     });
-    return { messageIds: result?.providerMessageIds ?? [], toUserId: targetId };
+    this.#outbox = outbox;
+    return outbox;
   }
 
-  async sendText(text, { toUserId, contextToken } = {}) {
-    const { botToken, baseUrl } = this.#credentials();
-    const target = toUserId;
-    if (typeof target !== 'string' || !target.trim() || target !== target.trim()) throw new Error('WeChat toUserId is required');
-    if (!botToken || !target) throw new Error('WeChat is not connected yet');
-    // What this channel heard last beats a caller's stale guess.
-    const token = this.#contextTokens.get(target) || contextToken || '';
-    const chunks = splitWeixinText(String(text));
-    const ids = [];
-    for (const chunk of chunks) {
-      let sent;
-      try {
-        sent = await this.#api.sendText({
-          baseUrl,
-          token: botToken,
-          toUserId: target,
-          text: chunk,
-          contextToken: token,
-        });
-      } catch (error) {
-        // A rejected send is proof the token no longer works: stop claiming
-        // "connected" and let the page show the reason.
-        const raw = String(error?.message ?? error);
-        // 最常见的一种拒绝不是"没连上"：重启之后还没收过微信消息，手里根本没有
-        // context_token，iLink 就会拒收。把话说清楚，别让人去反复拔插连接。
-        const reason = token
-          ? raw
-          : `${raw}（重启后还没收到过微信消息，没有可用的 context_token；让对方先在微信里发一条，再发就能成功）`;
-        this.#status = { ...this.#status, connected: false, lastError: reason };
-        throw new Error(reason);
-      }
-      ids.push(...(sent?.providerMessageIds ?? []));
-    }
-    return { messageIds: ids, toUserId: target, contextToken: Boolean(token) };
+  async sendReply(text, media, options = {}) {
+    const { toUserId } = options;
+    if (typeof toUserId !== 'string' || !toUserId.trim() || toUserId !== toUserId.trim()) throw new Error('WeChat toUserId is required');
+    const credentials = this.#credentials();
+    if (!credentials.botToken) throw new Error('WeChat is not connected yet');
+    return this.#replies(credentials).send(text, media, options);
+  }
+
+  async sendMedia(file, kind, { targetId, ...options } = {}) {
+    if (typeof targetId !== 'string' || !targetId.trim() || targetId !== targetId.trim()) throw new Error('WeChat targetId is required');
+    const result = await this.sendReply('', [{ file, kind }], { ...options, toUserId: targetId });
+    if (result.error) throw new Error(result.error);
+    return result;
+  }
+
+  async sendText(text, options) {
+    const result = await this.sendReply(text, [], options);
+    if (result.error) throw new Error(result.error);
+    return result;
   }
 
   /** Begin a scan-to-connect attempt; resolves with the QR payload for the UI. */
@@ -389,6 +393,9 @@ export class WeixinChannel {
 
   async stop() {
     this.cancelLogin();
+    this.#outbox?.close();
+    this.#outbox = null;
+    this.#outboxCredentials = null;
     const running = this.#running;
     const credentials = this.#runningCredentials;
     this.#running = null;

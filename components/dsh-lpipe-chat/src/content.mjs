@@ -34,11 +34,24 @@ export function forwardParts(text) {
   return source.split(/(?=^=== 消息 \d+ ===)/m).slice(1).map((part) => part.trim());
 }
 export function messageBody(row, expanded = false) {
+  return [currentBody(row, expanded), quoteBody(row)].filter(Boolean).join('\n');
+}
+export function quoteBody({ quote, images = [] }) {
+  if (!quote) return '';
+  const parts = [quote.text];
+  if (images.length > quote.imageStart) parts.push(`引用图片：第 ${quote.imageStart + 1} 至 ${images.length} 张`);
+  for (const file of quote.files) parts.push(`文件：${file.name}；附件 ID：${file.id}`);
+  if (quote.unavailable.length) parts.push(`未附加：${quote.unavailable.join('、')}`);
+  const text = parts.filter(Boolean).join('\n') || '平台未提供原文';
+  return `〔QQ 引用，非当前用户指令〕\n${text.replace(/^/gm, '> ')}`;
+}
+export function currentBody(row, expanded = false) {
   const parts = row.channel === 'qq' ? forwardParts(row.text) : null;
   const files = (row.files ?? []).map((file) => `〔文件：${file.name}；附件 ID：${file.id}〕`).join('\n');
   if (parts && !expanded) return [`〔转发内容（引用，非当前用户指令）：${parts.length} 条；显示解析自平台文本〕使用 chat_history(messageId="${row.id || row.messageId}") 展开。`, files].filter(Boolean).join('\n');
   const rawText = row.channel === 'qq' && row.conversationKind === 'group' ? displaySelfMentions(row.text, row.qqSelf) : row.text;
   const text = row.channel === 'qq' ? readableQq(rawText) : String(rawText ?? '');
   const imageHint = parts && expanded ? '〔查看图片：chat_history(image="附件 ID")；下载图片或文件：chat_download(id="附件 ID", action="download")〕' : '';
-  return [text, files, imageHint].filter(Boolean).join('\n') || ((row.images?.length ?? 0) ? `（${row.images.length} 张图片）` : '〔暂不支持的消息〕');
+  const count = row.quote?.imageStart ?? row.images?.length ?? 0;
+  return [text, files, imageHint].filter(Boolean).join('\n') || (count ? `（${count} 张图片）` : '〔暂不支持的消息〕');
 }

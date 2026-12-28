@@ -1,6 +1,6 @@
 {
   "name": "dsh-lpipe-chat",
-  "version": "0.7.20",
+  "version": "0.8.0",
   "description": "Own WeChat and QQ channels: scan to connect, batch incoming messages, inject them into the main session.",
   "type": "module",
   "main": "src/index.js",
@@ -15,9 +15,14 @@
   },
   "dependencies": {
     "@tencent-connect/qqbot-connector": "1.2.0",
-    "@tencent-connect/qqbot-nodejs": "1.0.4",
+    "@tencent-connect/qqbot-nodejs": "1.1.0",
+    "mpg123-decoder": "1.0.3",
+    "silk-wasm": "3.7.1",
     "qrcode": "1.5.4",
     "dsh-life-core": "^0.1.4"
+  },
+  "devDependencies": {
+    "ws": "8.22.2"
   },
   "engines": {
     "node": "^22.19 || >=24",

@@ -93,10 +93,12 @@ test('four settings validate atomically and preserve unrelated fields', async ()
 });
 test('media rejects unsupported stickers before send and reports partial delivery without retry', async () => {
   const path = join(directory, '报告.pdf'); let calls = 0; let ended = false;
-  const env = { getConfig: () => ({ downloadBytes: 100 }), store: { appendMessage() {} }, channels: { qq: { async sendMedia() { calls++; if (calls === 2) throw new Error('timeout'); return { messageId: 'sent-1' }; } } }, sendText: async () => ({ messageIds: ['text-1'] }) };
+  const order = [];
+  const env = { getConfig: () => ({ downloadBytes: 100 }), store: { appendMessage() {} }, channels: { qq: { async sendMedia(_file, kind) { calls++; order.push(kind); if (calls === 2) throw new Error('timeout'); return { messageId: 'sent-1' }; } } }, sendText: async () => { order.push('text'); return { messageIds: ['text-1'] }; } };
   await assert.rejects(sendMediaParts({ channel: 'qq', media: [{ kind: 'sticker', path }] }, env), /原生表情/);
   assert.equal(calls, 0);
   const result = await sendMediaParts({ channel: 'qq', text: 'hi', completed: true, media: [{ kind: 'file', path }, { kind: 'file', path }, { kind: 'file', path }] }, env, { concludeTurn() { ended = true; } });
   assert.equal(result.sent, false); assert.equal(calls, 2); assert.equal(ended, false);
-  assert.deepEqual(result.messageIds, ['text-1', 'sent-1']); assert.match(result.summary, /后续未发送/);
+  assert.deepEqual(order, ['file', 'file']);
+  assert.deepEqual(result.messageIds, ['sent-1']); assert.match(result.summary, /后续未发送/);
 });

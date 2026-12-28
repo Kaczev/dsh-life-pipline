@@ -130,6 +130,7 @@ export function apply(ctx, config = {}, internals = {}) {
         senderId: event.senderId,
         senderName: event.senderName,
         text: event.text,
+        ...(event.quote ? { quote: event.quote } : {}),
         ...(event.qqSelf ? { qqSelf: event.qqSelf } : {}),
         images: archiveInboundImages(event.images),
         at: event.at,

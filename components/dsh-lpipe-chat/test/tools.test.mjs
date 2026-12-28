@@ -22,9 +22,10 @@ const calls = [];
 const channels = {
   weixin: {
     status: { connected: true },
-    async sendText(text, options) {
+    async sendReply(text, media, options) {
       calls.push({ channel: 'weixin', text, options });
-      return { messageIds: ['wx-1'], toUserId: OWNER, contextToken: true };
+      options.onDelivered({ text, messageIds: ['wx-1'], toUserId: options.toUserId });
+      return { messageIds: ['wx-1'], toUserId: OWNER, contextToken: true, sentCount: 1, deferredCount: 0 };
     },
   },
   qq: {
@@ -51,9 +52,11 @@ test('chat_send advertises only supported media and keeps routing and conclusion
   assert.match(targetId.description, /iLink user ID or QQ user\/group OpenID, not a public handle or number/);
   assert.match(completed.description, /on success\. Only for the final chat-notice reply with no running or promised work left/);
   assert.match(text.description, /emoji and kaomoji/);
-  assert.deepEqual(media.items.properties.kind.enum, ['image', 'file']);
+  assert.deepEqual(media.items.properties.kind.enum, ['image', 'file', 'video', 'voice']);
   const before = calls.length;
   await assert.rejects(execute({ channel: 'qq', targetId: 'owner-qq', text: 'hi', media: [{ kind: 'sticker', path: 'old.gif' }] }), /原生表情/);
+  await assert.rejects(execute({ channel: 'qq', targetId: 'owner-qq', text: 'hi', media: [{ kind: 'video', path: 'movie.mp4' }] }), /仅限微信/);
+  await assert.rejects(execute({ channel: 'weixin', targetId: OWNER, text: 'hi', media: [{ kind: 'voice', path: 'clip.wav' }] }), /仅限 QQ/);
   assert.equal(calls.length, before);
 });
 
@@ -129,9 +132,9 @@ test('every tool publishes an object parameter schema', () => {
 test('chat_send says so when WeChat has no live conversation token', async () => {
   const quietChannel = {
     status: { connected: true },
-    async sendText(text, options) {
+    async sendReply(text, media, options) {
       calls.push({ channel: 'weixin', text, options });
-      return { messageIds: ['wx-2'], toUserId: OWNER, contextToken: false };
+      return { messageIds: ['wx-2'], toUserId: OWNER, contextToken: false, sentCount: 1, deferredCount: 0 };
     },
   };
   const bare = Object.fromEntries(

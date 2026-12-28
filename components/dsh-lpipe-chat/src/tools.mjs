@@ -43,7 +43,7 @@ export function createChatTools({ getConfig, update, channels, store, getAttachm
           text: { type: 'string', description: 'Plain text, including emoji and kaomoji.' },
           media: { type: 'array', maxItems: 8, items: { type: 'object', additionalProperties: false,
             properties: {
-              kind: { type: 'string', enum: ['image', 'file'], description: 'Delivery format. GIF bytes are unchanged; playback is unverified.' },
+              kind: { type: 'string', enum: ['image', 'file', 'video', 'voice'], description: 'Delivery format. Video is WeChat only. Voice is QQ only (up to 60 seconds, otherwise sent as a file). GIF playback is unverified.' },
               path: { type: 'string', description: 'Local file path.' },
               attachmentId: { type: 'string', description: 'Received attachment ID to download before sending.' },
             }, required: ['kind'] } },
@@ -60,6 +60,7 @@ export function createChatTools({ getConfig, update, channels, store, getAttachm
           additionalProperties: false,
           properties: {
             sent: { type: 'boolean' },
+            deferredCount: { type: 'integer', minimum: 0 },
             channel: { type: 'string' },
             messageIds: { type: 'array', items: { type: 'string' } },
             summary: { type: 'string' },
@@ -74,45 +75,18 @@ export function createChatTools({ getConfig, update, channels, store, getAttachm
         if (typeof args?.targetId !== 'string' || !args.targetId.trim()) throw new Error('targetId is required: explicitly choose the recipient ID');
         if (args.targetId !== args.targetId.trim()) throw new Error('targetId must not contain surrounding whitespace');
         if (args.channel === 'weixin' && args.scope === 'group') throw new Error('WeChat group delivery is not supported');
-        if (args.media?.length) return sendMediaParts(args, {
+        if (!['qq', 'weixin'].includes(args.channel)) throw new Error('Unsupported chat channel');
+        const text = String(args?.text ?? '');
+        if (!text.trim() && !args.media?.length) throw new Error('text or media is required');
+        if (args.channel === 'weixin' || args.media?.length) return sendMediaParts(args, {
           getConfig, channels, store,
           sendText: send,
         }, exec);
-        const text = String(args?.text ?? '');
-        if (!text.trim()) throw new Error('text or media is required');
-        const channel = args.channel === 'qq' ? 'qq' : 'weixin';
-        const config = getConfig();
+        const channel = args.channel;
         const archive = (row) => {
           try { store.appendMessage(row); return ''; }
           catch { return ' 本地归档失败；消息已发送，不要重发。'; }
         };
-        if (channel === 'weixin') {
-          // The channel reuses the token it last heard on this conversation;
-          // passing a stored one here would resurrect a token from an older
-          // bot, which the provider accepts and then silently drops.
-          const sent = await channels.weixin.sendText(text, { toUserId: args.targetId });
-          const archiveWarning = archive({
-            channel: 'weixin',
-            direction: 'out',
-            conversationKind: 'dm',
-            conversationId: sent.toUserId,
-            senderId: 'self',
-            senderName: '鲸鲸',
-            text,
-            messageIds: sent.messageIds,
-          });
-          const warning = sent.contextToken
-            ? ''
-            : '还没有这个会话的上下文凭据，若没收到，先在微信里发一条。';
-          if (args?.completed === true) exec?.concludeTurn?.();
-          return {
-            sent: true,
-            channel,
-            messageIds: sent.messageIds,
-            recallDelivery: { channel, targetId: sent.toUserId || '', scope: 'c2c', sent: true },
-            summary: `已通过微信发出 ${text.length} 字${warning ? `（${warning}）` : ''}。${archiveWarning}`,
-          };
-        }
         const sent = await channels.qq.sendText(text, {
           scope: args?.scope === 'group' ? 'group' : 'c2c',
           targetId: args?.targetId,

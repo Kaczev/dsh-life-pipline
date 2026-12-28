@@ -66,6 +66,11 @@
 
 ## components/dsh-lpipe-chat
 
+- [微信发送队列](components/dsh-lpipe-chat/src/weixin/reply-outbox.mjs)：按目标共享额度、媒体优先、下次来信续发；[队列与视频测试](components/dsh-lpipe-chat/test/weixin-outbox.test.mjs)。
+- [QQ 网关](components/dsh-lpipe-chat/src/qq/gateway.mjs)：区分登录拒绝与恢复会话，按账号退避；[回环网关测试](components/dsh-lpipe-chat/test/qq-gateway.test.mjs)。
+- [QQ 来信](components/dsh-lpipe-chat/src/qq/inbound.mjs)：引用附件、语音转写和当前发言归属；[入站测试](components/dsh-lpipe-chat/test/qq-inbound.test.mjs)。
+- [QQ 语音](components/dsh-lpipe-chat/src/qq/voice.mjs) 与 [编码线程](components/dsh-lpipe-chat/src/qq/voice-worker.mjs)：时长判断、转码与回退；[语音测试](components/dsh-lpipe-chat/test/qq-voice.test.mjs)。
+
 - [微信重绑切换](components/dsh-lpipe-chat/src/weixin/channel.mjs)：运行中连接绑定启动时的凭据，扫码换号后切换轮询，停止通知只发给旧凭据；[回归](components/dsh-lpipe-chat/test/weixin-rebind.test.mjs)。
 - [显式收件人回归](components/dsh-lpipe-chat/test/explicit-target.test.mjs)：微信／QQ 不默认发给 Owner，文字／媒体目标一致、完整 ID 与未知昵称展示。
 

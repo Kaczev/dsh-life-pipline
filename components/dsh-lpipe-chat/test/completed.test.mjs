@@ -71,7 +71,7 @@ test('chat_send does not end the turn when the message never left', async () => 
         ...channels,
         weixin: {
           status: { connected: false },
-          async sendText() {
+          async sendReply() {
             throw new Error('微信服务拒绝了回复消息。');
           },
         },

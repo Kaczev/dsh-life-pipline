@@ -1,10 +1,13 @@
+import { QqGateway } from './gateway.mjs';
 import { randomUUID } from 'node:crypto';
 import { QQBot, ApiError } from '@tencent-connect/qqbot-nodejs';
 import { startQrConnect } from '@tencent-connect/qqbot-connector';
 
 import { QqSelfIdentity } from './self-identity.mjs';
+import { prepareQqVoice, waitForVoice } from './voice.mjs';
 import { registerFile } from '../files.mjs';
 import { toIso } from '../time.mjs';
+import { qqInbound } from './inbound.mjs';
 
 
 const TERMINAL = new Set(['connected', 'failed', 'expired', 'cancelled']);
@@ -84,6 +87,8 @@ export class QqChannel {
   #log;
   #onInbound;
   #bot = null;
+  #gateway = null;
+  #appSecret = '';
   #identity = null;
   #names = new Map();
   #saveBotName;
@@ -134,24 +139,25 @@ export class QqChannel {
    */
   async verify({ maxAgeMs = PROBE_INTERVAL_MS } = {}) {
     if (!this.#status.connected) return this.status;
-    const now = Date.now();
+    const now = this.#now();
     if (now - this.#lastProbeAt < maxAgeMs) return this.status;
     if (this.#probe) return this.#probe;
     const qq = this.#config().qq ?? {};
-    if (!qq.appId || !qq.appSecret) return this.status;
+    if (!qq.appId || !qq.appSecret || !this.#matches(qq)) return this.status;
+    const gateway = this.#gateway;
     this.#lastProbeAt = now;
     this.#probe = (async () => {
       try {
         const reply = await this.#fetchToken(qq.appId, qq.appSecret);
         const code = Number(reply?.code ?? 0);
-        if (code === 100007 || /appid invalid/i.test(String(reply?.message ?? ''))) {
+        if (this.#gateway === gateway && (code === 100007 || /appid invalid/i.test(String(reply?.message ?? '')))) {
           this.#markDead('QQ 机器人已失效（可能已被注销）：请重新扫码接入。');
         }
       } catch (error) {
         // A flaky network is not proof of death; keep the last known state.
         this.#log?.warn?.(`[life-chat] qq: probe failed: ${error?.message ?? error}`);
       } finally {
-        this.#probe = null;
+        if (this.#gateway === gateway) this.#probe = null;
       }
       return this.status;
     })();
@@ -159,16 +165,24 @@ export class QqChannel {
   }
 
   #markDead(reason) {
+    void this.#release(reason);
+  }
+
+  #matches(qq) {
+    return this.#gateway && qq.appId === this.#status.appId && qq.appSecret === this.#appSecret;
+  }
+
+  #release(reason = '') {
     this.#status = { ...this.#status, connected: false, lastError: reason };
     this.#identity?.close();
     this.#identity = null;
-    const current = this.#bot;
+    const gateway = this.#gateway;
+    this.#gateway = null;
+    this.#appSecret = '';
+    this.#probe = null;
+    this.#lastProbeAt = 0;
     this.#bot = null;
-    try {
-      current?.stop?.();
-    } catch {
-      // Already gone.
-    }
+    return gateway?.close();
   }
 
   get configured() {
@@ -177,12 +191,12 @@ export class QqChannel {
   }
 
   async connect() {
-    if (!this.configured) return false;
-    if (this.#bot && this.#status.connected) return true;
-    // A bot object that is no longer ready cannot be reused: replacing it is
-    // the only way back after the server side dropped the session.
-    if (this.#bot) await this.stop();
-    const qq = this.#config().qq;
+    const qq = this.#config().qq ?? {};
+    if (this.#matches(qq)) return this.#gateway.connect();
+    // The SDK releases ownership synchronously. Invalidate the previous
+    // connection and its pending retry before adopting a scanned account.
+    if (this.#gateway) void this.#release();
+    if (!qq.appId || !qq.appSecret) return false;
     // Same client shape the proven dsh-im chain used: a synchronous token
     // fetch surfaces a rejected appId at start() instead of after it, and the
     // websocket transport is what the platform's bot gate expects.
@@ -193,59 +207,8 @@ export class QqChannel {
       tokenPrefetch: 'sync',
       markdownSupport: false,
     });
-    // Only the events this SDK actually declares may be subscribed: an unknown
-    // name throws inside `on()`, which would fail the whole connect.
-    const on = (event, handler) => {
-      try {
-        bot.on(event, handler);
-      } catch {
-        // Not every SDK build knows this event.
-      }
-    };
-
-    let settle = () => {};
-    const ready = new Promise((resolve, reject) => {
-      let settled = false;
-      const finish = (error) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        if (error) reject(error);
-        else resolve();
-      };
-      const timer = setTimeout(() => {
-        const seconds = Math.round(this.#readyTimeoutMs / 1000);
-        finish(new Error(`QQ 连接超时：${seconds} 秒内没有就绪，请重试或重新扫码。`));
-      }, this.#readyTimeoutMs);
-      if (typeof timer?.unref === 'function') timer.unref();
-      settle = finish;
-    });
-
-    const markUp = () => {
-      if (this.#bot !== bot) return;
-      this.#status = { ...this.#status, connected: true, appId: qq.appId, lastError: '' };
-      settle();
-      void this.#identity?.loadName();
-    };
-    on('ready', markUp);
-    on('resumed', markUp);
-    on('error', (error) => {
-      const reason = describeStartError(error);
-      this.#log.warn?.(`[life-chat] qq error: ${reason}`);
-      if (this.#bot !== bot) return;
-      this.#status = { ...this.#status, connected: false, lastError: reason };
-      settle(new Error(reason));
-    });
-    on('message', (_ctx, message) => {
-      // Pictures download before they are archived, so this is async; a broken
-      // attachment must never take the message down with it.
-      if (this.#bot !== bot) return;
-      return this.#accept(message).catch((error) => {
-        this.#log.warn?.(`[life-chat] qq inbound failed: ${error?.message ?? error}`);
-      });
-    });
-
     this.#bot = bot;
+    this.#appSecret = qq.appSecret;
     this.#identity = new QqSelfIdentity(bot, this.#now, {
       name: this.botName,
       onName: (name) => {
@@ -255,48 +218,32 @@ export class QqChannel {
         catch (error) { this.#log?.warn?.(`[life-chat] qq: could not persist bot name: ${error?.message ?? error}`); }
       },
     });
-    this.#status = { ...this.#status, appId: qq.appId, lastError: '' };
-    // `start()` may never settle when the socket cannot come up, so readiness —
-    // not the start promise — decides whether this connect succeeded.
-    Promise.resolve()
-      .then(() => bot.start())
-      .then(
-        () => {},
-        (error) => settle(new Error(describeStartError(error))),
-      );
-
-    try {
-      await ready;
-    } catch (error) {
-      const reason = String(error?.message ?? error);
-      if (this.#bot === bot) {
-        this.#bot = null;
-        this.#identity?.close();
-        this.#identity = null;
-      }
-      this.#status = { ...this.#status, connected: false, lastError: reason };
-      try {
-        bot.stop?.();
-      } catch {
-        // The bot never came up; there is nothing to tear down.
-      }
-      throw new Error(reason);
-    }
-    return true;
+    this.#status = { connected: false, appId: qq.appId, lastError: '' };
+    this.#gateway = new QqGateway(bot, {
+      now: this.#now,
+      current: () => this.#matches(this.#config().qq ?? {}),
+      readyTimeoutMs: this.#readyTimeoutMs,
+      describe: describeStartError,
+      warn: message => this.#log?.warn?.(`[life-chat] qq: ${message}`),
+      onDown: lastError => { this.#status = { ...this.#status, connected: false, lastError }; },
+      onFailure: reason => this.#markDead(reason),
+      onReady: () => {
+        this.#status = { ...this.#status, connected: true, lastError: '' };
+        void this.#identity?.loadName();
+      },
+      onMessage: message => this.#accept(message).catch(error => {
+        this.#log?.warn?.(`[life-chat] qq inbound failed: ${error?.message ?? error}`);
+      }),
+    });
+    return this.#gateway.connect();
   }
 
   async #accept(message) {
     if (!message) return;
     const bot = this.#bot;
     const acceptedAt = this.#now();
-    const text = String(message.content ?? '').trim();
-    const senderId = String(message.senderId ?? '').trim();
-    const images = await this.#imagesOf(message);
-    if (this.#bot !== bot || !bot) return;
-    // A picture on its own is a message too; only a message with neither is
-    // nothing we can act on.
-    const fileItems = (message.attachments ?? []).filter((item) => !String(item.content_type ?? '').startsWith('image/'));
-    if ((!text && images.length === 0 && fileItems.length === 0) || !senderId || message.senderIsBot) return;
+    const senderId = String(message.author?.id ?? message.senderId ?? '').trim();
+    if (!bot || !senderId || message.senderIsBot || message.author?.isBot) return;
     const qq = this.#config().qq ?? {};
     const group = message.kind === 'group';
     // Only the owner gets through. Groups stay closed unless the owner speaks there.
@@ -314,6 +261,8 @@ export class QqChannel {
     const scope = group ? 'group' : 'c2c';
     const qqSelf = group ? await this.#identity?.forGroup(conversationId) : null;
     if (this.#bot !== bot) return;
+    const { text, images, fileItems, quote } = qqInbound(message);
+    if (!text && !images.length && !fileItems.length) return;
     const at = toIso(message.timestamp);
     this.#syncRouteOwner();
     const msgId = String(message.messageId ?? '').trim();
@@ -336,8 +285,9 @@ export class QqChannel {
       conversationKind: group ? 'group' : 'dm',
       conversationId,
       senderId,
-      senderName: String(message.senderName || message.raw?.author?.username || ''),
+      senderName: String(message.author?.name || message.senderName || message.raw?.author?.username || ''),
       text,
+      ...(quote ? { quote } : {}),
       ...(qqSelf ? { qqSelf } : {}),
       files: fileItems.map((item) => registerFile('qq', item)),
       images,
@@ -349,26 +299,6 @@ export class QqChannel {
         msgId: String(message.messageId ?? '') || undefined,
       },
     });
-  }
-
-  /**
-   * Download the pictures attached to one inbound message. QQ publishes them as
-   * CDN links; a failure on one image drops that image, not the message.
-   */
-  async #imagesOf(message) {
-    const attachments = Array.isArray(message?.attachments) ? message.attachments : [];
-    const images = [];
-    for (const attachment of attachments) {
-      const type = String(attachment?.content_type ?? '');
-      if (!type.startsWith('image/')) continue;
-      try {
-        const image = { remote: { channel: 'qq', url: String(attachment?.url ?? '') }, mediaType: type };
-        images.push({ ...image, name: String(attachment?.filename ?? '') });
-      } catch (error) {
-        this.#log.warn?.(`[life-chat] qq: inbound image failed: ${error?.message ?? error}`);
-      }
-    }
-    return images;
   }
 
   #syncRouteOwner() {
@@ -402,44 +332,76 @@ export class QqChannel {
   }
 
   async sendMedia(file, kind, options = {}) {
-    if (!['image', 'file'].includes(kind)) throw new Error('QQ 暂不支持原生表情发送；请选择明确的 image 或 file。');
+    if (!['image', 'file', 'voice'].includes(kind)) throw new Error('QQ 暂不支持此媒体类型；请选择 image、file 或 voice。');
     return this.#send(kind, file, options);
   }
 
-  async #send(kind, payload, { scope = 'c2c', targetId, msgId } = {}) {
+  async #send(kind, payload, { scope = 'c2c', targetId, msgId, signal } = {}) {
     const bot = this.#bot;
-    if (!bot) throw new Error('QQ is not connected yet');
+    if (!bot || !this.#status.connected) throw new Error('QQ is not connected yet');
+    const gateway = this.#gateway;
+    const current = () => this.#gateway === gateway && this.#status.connected && this.#matches(this.#config().qq ?? {});
     const target = typeof targetId === 'string' ? targetId : '';
     if (!target.trim() || target !== target.trim()) throw new Error('QQ targetId is required: explicitly choose the recipient ID');
+    signal?.throwIfAborted();
+    let voice;
+    if (kind === 'voice') {
+      // Conversion precedes route selection: a passive window can expire while encoding.
+      if (typeof bot.sendVoice === 'function') {
+        const timeout = AbortSignal.timeout(20_000);
+        const prepareSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
+        voice = await prepareQqVoice(payload, { signal: prepareSignal }).catch(() => ({ reason: 'conversion-failed' }));
+      }
+      signal?.throwIfAborted();
+      if (!current()) throw new Error('QQ 连接已切换，语音未发送。');
+      if (!voice?.buffer) {
+        this.#log.warn?.(`[life-chat] qq: voice unavailable (${voice?.reason ?? 'sdk'}); sending original file`);
+        kind = 'file';
+      }
+    }
     const route = this.#replyRoute(scope, target, msgId);
     const proactive = { scope, targetId: target };
     // Reserve before awaiting: concurrent sends cannot overspend one msg_id.
     // Unknown outcomes also spend a slot; retrying them could duplicate a send.
     if (route) route.used += 1;
-    const send = (recipient) => kind === 'text' ? bot.sendText(recipient, payload)
-      : kind === 'image' ? bot.sendImage(recipient, { buffer: payload.bytes })
-        : bot.sendFile(recipient, { buffer: payload.bytes }, { fileName: payload.fileName });
+    const send = (recipient) => {
+      if (kind === 'text') return bot.sendText(recipient, payload);
+      if (kind === 'image') return bot.sendImage(recipient, { buffer: payload.bytes });
+      if (kind === 'voice') {
+        const timeout = AbortSignal.timeout(120_000);
+        const uploadSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
+        const pending = bot.sendVoice(recipient, { buffer: voice.buffer }, { onProgress: () => uploadSignal.throwIfAborted() });
+        return waitForVoice(Promise.resolve(pending), uploadSignal);
+      }
+      return bot.sendFile(recipient, { buffer: payload.bytes }, { fileName: payload.fileName });
+    };
+    const recipient = route ? { ...proactive, msgId: route.msgId } : proactive;
     let sent;
     try {
       try {
-        sent = await send(route ? { ...proactive, msgId: route.msgId } : proactive);
+        sent = await send(recipient);
       } catch (error) {
-        if (kind !== 'text' || !route || !(error instanceof ApiError)
-          || error.httpStatus < 400 || error.httpStatus >= 500) throw error;
-        const { dead } = classifySendError(error);
-        if (dead) throw error;
-        // A definite rejection means nothing was delivered. Do not retry this
-        // msg_id again; attempt exactly one proactive send, like upstream #464.
-        route.used = PASSIVE_LIMIT[scope];
-        this.#log.warn?.('[life-chat] qq: passive reply refused; trying proactive once');
-        sent = await send(proactive);
+        if (!(error instanceof ApiError) || classifySendError(error).dead || !current()) throw error;
+        if (kind === 'voice' && [400, 404, 405, 406, 410, 413, 415, 422].includes(error.httpStatus)) {
+          // No replacement after an ambiguous send, auth failure, quota error or cancellation.
+          signal?.throwIfAborted();
+          kind = 'file';
+          sent = await send(recipient);
+        } else {
+          if (kind !== 'text' || !route || error.httpStatus < 400 || error.httpStatus >= 500) throw error;
+          // A definite rejection means nothing was delivered. Do not retry this
+          // msg_id again; attempt exactly one proactive send, like upstream #464.
+          route.used = PASSIVE_LIMIT[scope];
+          this.#log.warn?.('[life-chat] qq: passive reply refused; trying proactive once');
+          sent = await send(proactive);
+        }
       }
     } catch (error) {
       const { message, dead } = classifySendError(error);
-      if (dead) this.#markDead(message);
+      if (dead && bot === this.#bot && gateway === this.#gateway) this.#markDead(message);
       throw new Error(message);
     }
-    return { messageId: sent?.id ?? '', scope, targetId: target };
+    return { messageId: sent?.message?.id ?? sent?.id ?? '', scope, targetId: target, ...(kind === 'text' ? {} : { kind }) };
   }
 
   /** Show the QQ mobile scan-to-connect flow; resolves with the QR URL. */
@@ -536,17 +498,6 @@ export class QqChannel {
 
   async stop() {
     this.cancelLogin();
-    this.#identity?.close();
-    this.#identity = null;
-    const bot = this.#bot;
-    this.#bot = null;
-    this.#status = { ...this.#status, connected: false };
-    if (bot?.stop) {
-      try {
-        await bot.stop();
-      } catch {
-        // Already stopped.
-      }
-    }
+    await this.#release();
   }
 }
