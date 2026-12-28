@@ -14,7 +14,7 @@
 - [src/pressure.mjs](src/pressure.mjs)：按模型预算和在场图片合并提醒，含 [压力回归](test/pressure.test.mjs)。
 - [src/render.mjs](src/render.mjs)：等效层、旧摘录回放、未兑现请求和两种阈值提醒。
 - [README.md](README.md) 是中英使用指南，介绍长对话中的聚焦行为、生效范围和面板设置。
-- [src/surface.mjs](src/surface.mjs)：核算替换成本、保留系统更新、替换对话区间与参考图，接入回收及恢复。
+- [src/surface.mjs](src/surface.mjs)：按系统更新分段，原位保留系统节点，核算替换成本、替换对话区间与参考图，接入回收及恢复。
 - [src/reclaim.mjs](src/reclaim.mjs)：闲置回收、压缩线上的分级回收计划与净收益检查；[回收测试](test/reclaim.test.mjs)覆盖目标线与多轮目录合并。
 - [src/prompt.mjs](src/prompt.mjs)：英文系统提示词，定义等效层并说明折叠时机；替换区间见工具说明。
 - [client/panel.js](client/panel.js)：作用域、数值编辑、保存、撤回与读取失败重试；由 [构建脚本](scripts/build-client.mjs) 生成 [lib/client.js](lib/client.js)。

@@ -1570,29 +1570,54 @@ test('a later collision cannot change a saved selection and a new ambiguous call
   assert.deepEqual(collectFocusHistory(session.snapshotEvents()).currentImages, [hash('deadbeefa')]);
 });
 
-test('three prompt updates preserve their exact order and provenance without visible fold markers', async t => {
-  const { session, applyLayer } = fixture(t);
+test('pre-step folds only the runs between prompt updates and never writes a system event after step/end', async t => {
+  const { session, check } = fixture(t);
+  session.append('turn/start', { turn: 1 });
+  session.append('step/start', { turn: 1, step: 1 });
   const [head] = seedBaseLayer(session);
-  const updates = ['team', 'removed', 'enabled'].map(name => {
-    appendSurface(session, 'user/message', userMsg(`before ${name}`));
+  const updates = ['team', 'removed', 'enabled'].map((name, i) => {
+    if (i !== 1) appendSurface(session, 'user/message', userMsg(`before ${name}`));
     const update = sysMsg(name);
     update.message.source.sections = [{ name, state: 'active', order: 1, contentIndex: 0 }];
     return appendSurface(session, 'system/message', update);
   });
-  await applyLayer({ threads: [{ id: 'check', context: 'One account.' }] });
+  const args = { threads: [{ id: 'check', context: 'One account.' }] };
+  appendSurface(session, 'assistant/message', assistantToolCallMsg(1, 1, [{ id: 'fold', name: FOCUS_TOOL_NAME, args }]));
+  appendSurface(session, 'tool/result', toolResultMsg(1, 1, 'fold', 'Recorded'));
+  const end = session.append('step/end', { turn: 1, step: 1 });
+  await check();
+  const written = session.snapshotEvents().slice(end.seq + 1);
+  assert.deepEqual(written.map(e => e.type), ['user/message', 'user/message', 'user/message']);
+  assert.ok(written.every(e => !updates.some(u => e.sourceEventSeqs.includes(u.seq))));
+  const next = session.seq;
+  await check();
+  assert.equal(session.seq, next);
   for (const s of [session, replaySession(session)]) {
     const nodes = s.surface.nodes.map(n => s.eventAt(n));
-    assert.equal(nodes[0].seq, head);
-    assert.equal(nodes.length, 5);
-    assert.equal(nodes.at(-1).data.source.layer, 'equivalence');
-    for (const [i, original] of updates.entries()) {
-      const copy = nodes[i + 1];
-      assert.equal(copy.type, 'system/message');
-      assert.deepEqual(copy.data, { ...original.data, message: { ...original.data.message, id: copy.data.message.id } });
-      assert.equal(copy.sourceEventSeqs.at(-1), original.seq);
-      assert.deepEqual(s.eventAt(original.seq), original);
-    }
+    assert.deepEqual(nodes.map(e => e.data.source?.layer ?? e.seq),
+      [head, 'covered', updates[0].seq, updates[1].seq, 'covered', updates[2].seq, 'equivalence']);
+    assert.deepEqual(nodes.filter(e => e.type === 'system/message').slice(1), updates);
+    assert.ok(focusEvents(s, 'covered').every(e => e.data.source.key === nodes.at(-1).data.source.key));
   }
+});
+
+test('preflight charges a marker only for nonempty runs and rejects no-savings folds', t => {
+  const { session } = fixture(t);
+  appendSurface(session, 'user/message', userMsg('raw'));
+  for (const name of ['one', 'two']) {
+    const update = sysMsg(name);
+    update.message.source.sections = [{ name, state: 'active', order: 1, contentIndex: 0 }];
+    appendSurface(session, 'system/message', update);
+  }
+  const args = { threads: [{ id: 'check', context: 'One account.' }] };
+  appendSurface(session, 'assistant/message', assistantToolCallMsg(1, 1, [{ id: 'fold', name: FOCUS_TOOL_NAME, args }]));
+  const history = collectFocusHistory(session.snapshotEvents());
+  const layer = validateFocusEquateArgs(args, history);
+  const run = raw => preflightFold(session, layer, history, {
+    tokenMeter: { estimateMessage: msg => msg.source.kind === 'user' ? raw : 1 },
+  });
+  assert.throws(() => run(2), /would not shrink/);
+  assert.doesNotThrow(() => run(3));
 });
 
 test('a real tool receipt retains only selected blocks across replay, protected prompt updates, cleanup and clear', async t => {
@@ -1615,8 +1640,7 @@ test('a real tool receipt retains only selected blocks across replay, protected 
     await h.runPreStep({ session: s });
     const updates = s.surface.nodes.map(n => s.eventAt(n)).filter(e => e.type === 'system/message' && e.data.message.source.sections?.length);
     assert.equal(updates.length, 1);
-    assert.deepEqual(updates[0].data.message.content, anchor.data.message.content);
-    assert.equal(updates[0].sourceEventSeqs.at(-1), anchor.seq);
+    assert.deepEqual(updates[0], anchor);
     assert.equal(focusEvents(s, 'equivalence').at(-1).data.source.key, receipt.key);
     return s.surface.nodes.flatMap(n => {
       const ev = s.eventAt(n);

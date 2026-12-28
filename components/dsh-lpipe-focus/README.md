@@ -13,6 +13,8 @@
 
 ### 折叠和回读
 
+折叠遇到系统提示更新时，聚焦会分段处理对话，保留每条更新的原始位置和身份，不在步骤之间重写系统消息。升级可防止这种写入错误，不能自动修复已损坏的历史日志。
+
 当大量历史可以简写或上下文、图片空间紧张时，模型可用一次 `focus_equate` 更新多条脉络。每条脉络用 `id` 延续。已有待续事项时，更新该脉络必须用 `pending` 重述全部未兑现的请求和承诺，包括暂缓或附带条件的事项，或用 `null` 清空。未提及的脉络保持原状。
 
 新层默认追加。只有 `supersedes` 指明的旧层或原话组才算被完整替代。多条脉络可以在同一次折叠中合并或拆分，替代正文不会自动移除原话组。
@@ -44,6 +46,8 @@ Imagen 1.4 起可以独立使用同一套引用。聚焦不再为新图片编号
 聚焦管线以 AGPL-3.0-or-later 发布。
 
 ## English
+
+Focus folds around system prompt updates, preserving the original events in place. It never writes a copy between steps. Upgrading prevents this logging error but does not repair existing damaged logs.
 
 Focus shortens a conversation one thread at a time. Changing topics does not close a thread. Even after work ends, the model should retain lessons, shared experiences and established practices that still inform its understanding, responses and actions, along with the evidence and scope of verified results. DSH keeps the original history.
 

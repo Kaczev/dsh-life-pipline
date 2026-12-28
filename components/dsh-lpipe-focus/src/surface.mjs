@@ -85,8 +85,8 @@ export function isSurfaceSpanBalanced(events, start, end) {
   const { cuts } = inspectSurface(events);
   return start >= 0 && end >= start && end < events.length && cuts[start] && cuts[end + 1];
 }
-function replacement(nodes, start, end, msg, type = 'user/message') {
-  return [type, msg, { surfaceOp: { op: 'replace', startSeq: nodes[start], endSeq: nodes[end] }, sourceEventSeqs: nodes.slice(start, end + 1) }];
+function replacement(nodes, start, end, msg) {
+  return ['user/message', msg, { surfaceOp: { op: 'replace', startSeq: nodes[start], endSeq: nodes[end] }, sourceEventSeqs: nodes.slice(start, end + 1) }];
 }
 function hasIndependentToolDefinitions(session) {
   // On the native request path a surface edit starts a new declaration series.
@@ -120,6 +120,19 @@ function sectionUpdate(ev) {
 function coveredBy(key) {
   return createFocusUserMessage({ text: `<folded into="${key}"/>`, source: { kind: FOCUS_SOURCE_KIND, layer: 'covered', key } });
 }
+// Pre-step runs outside an open step. Re-emitting a system message here would
+// invalidate log replay. Leave the original in place and cover only nonempty
+// runs before it; the final run receives the actual equivalence layer.
+function splitAtUpdates(evs, cuts, start, end, key) {
+  const covered = [];
+  for (let i = start; i < end; i++) {
+    if (!sectionUpdate(evs[i])) continue;
+    if (!cuts[i]) throw new Error('Cannot split a tool batch at a system update.');
+    if (start < i) covered.push({ start, end: i - 1, msg: coveredBy(key) });
+    start = i + 1;
+  }
+  return { covered, start };
+}
 const stateOnly = batch => batch.threads?.every(t => !t.context);
 // Validate against the span BEFORE the call. Including the proposed account in
 // both sides would make even a larger replacement look like a saving.
@@ -141,11 +154,8 @@ export function preflightFold(session, layer, history, { tokenMeter, llm, compac
   const estimate = msg => tokenMeter?.estimateMessage?.(msg) ?? Math.ceil(charsOfMessage(msg) / 4)
     + (msg.content?.filter?.(b => b.type === 'image').length ?? 0) * 1024;
   const old = span.reduce((n, ev) => n + estimate(session.deriveEventMessage?.(ev) ?? (ev.type === 'user/message' ? ev.data : ev.data.message)), 0);
-  const cost = next.reduce((n, msg) => n + estimate(msg), 0);
-  for (let i = start; i < end; i++) {
-    if (!sectionUpdate(evs[i])) continue;
-    if (!cuts[i]) throw new Error('Cannot split a tool batch at a system update.');
-  }
+  const { covered } = splitAtUpdates(evs, cuts, start, end, layer.key);
+  const cost = next.reduce((n, msg) => n + estimate(msg), 0) + covered.reduce((n, part) => n + estimate(part.msg), 0);
   if (cost >= old) throw new Error('This fold would not shrink the conversation. Keep less or continue without folding.');
   const budget = estimateBudget(session, llm, compaction?.config);
   if (Number.isFinite(budget)) {
@@ -224,15 +234,9 @@ export function foldPendingEquivalences(session, { now = Date.now(), turn = 0, s
       inputs.push(replacement(nodes, from, end, snapshot));
       continue;
     }
-    for (let j = start; j < i; j++) {
-      if (!sectionUpdate(evs[j])) continue;
-      // The update itself survives the range replacement. Never turn its text into user content.
-      if (start < j) {
-        const data = evs[j].data;
-        inputs.push(replacement(nodes, start, j, { ...data, message: { ...data.message, id: randomUUID() } }, 'system/message'));
-      }
-      start = j + 1;
-    }
+    const split = splitAtUpdates(evs, cuts, start, i, layer.key);
+    for (const part of split.covered) inputs.push(replacement(nodes, part.start, part.end, part.msg));
+    start = split.start;
     const body = buildFocusLayerMessage(layer, now, events, history.retired);
     inputs.push(replacement(nodes, start, tail ? i : end, updates.length
       ? { ...body, source: { ...body.source, updates: updates.splice(0) } } : body));
@@ -240,7 +244,7 @@ export function foldPendingEquivalences(session, { now = Date.now(), turn = 0, s
     start = end + 1;
   }
   session.append(inputs);
-  const beforeChars = evs.slice(first, start).reduce((n, ev) => n + charsOfSurfaceEvent(ev), 0);
+  const beforeChars = evs.slice(first, start).reduce((n, ev) => n + (sectionUpdate(ev) ? 0 : charsOfSurfaceEvent(ev)), 0);
   const afterChars = inputs.reduce((n, [type, data]) => n + charsOfSurfaceEvent({ type, data }), 0);
   onDiagnostic({
     event: 'folded', sessionId: session.id, turn, step,
