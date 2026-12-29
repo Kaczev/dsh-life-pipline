@@ -1,6 +1,6 @@
 {
   "name": "dsh-life-pipline",
-  "version": "1.0.29",
+  "version": "1.0.30",
   "workspaces": [
     "components/dsh-life-core",
     "components/dsh-lpipe-bili",
@@ -60,7 +60,7 @@
   },
   "dependencies": {
     "dsh-life-core": "^0.1.6",
-    "dsh-lpipe-chat": "^0.8.0",
+    "dsh-lpipe-chat": "^0.8.1",
     "dsh-lpipe-home": "^0.2.7",
     "dsh-lpipe-bili": "^0.4.6",
     "dsh-lpipe-wake": "^0.2.19",

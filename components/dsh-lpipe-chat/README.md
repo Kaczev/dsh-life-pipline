@@ -16,6 +16,8 @@
 
 ### 收发消息
 
+如果 0.8.0 能收到消息，但 LP 主对话找不到 `chat_send`，请升级到 0.8.1。这个版本修复了 DSH 注册发送工具时拒绝输出格式的问题，微信的续发规则不变。
+
 - 微信可以发送原生视频。组合消息先发媒体再发文字，每条来信按 10 段安排回复。收到续发提示时，回复「继续」即可接收余下内容。暂存只在内存中，停用、换号或重载会清空。
 - QQ 可以读取引用中的文字、图片和文件，以及平台提供的语音转写。可发送不超过 60 秒的语音，支持 SILK、WAV、MP3，另装 FFmpeg 可扩展格式。无法转码、超长或平台明确拒绝语音格式时改发原文件；结果不明时不会自动重发。
 
@@ -38,6 +40,8 @@ Chat Pipeline connects WeChat or QQ to your Life Pipeline main conversation. You
 If your phone reports `ERR_NAME_NOT_RESOLVED`, it could not resolve `q.qq.com`. Switch networks and scan a fresh code. If the desktop reports a QQ gateway refusal (4903 or OP_9), check for another instance of the bot. Chat retries after 1, 2, 5 and 5 minutes. Reconnect manually after the fifth refusal.
 
 ### Send and receive messages
+
+If Chat 0.8.0 receives messages but the LP main conversation lacks `chat_send`, update to 0.8.1. DSH now accepts the tool’s output schema. WeChat still queues unsent parts as before.
 
 - WeChat supports native video. Media goes first, with a shared budget of ten parts per incoming message. Reply **继续** to a continuation notice to receive the rest. Pending parts stay in memory only and are cleared on shutdown, account change or reload.
 - QQ shows quoted text, images and files, and transcripts supplied by QQ. Voice notes support SILK, WAV and MP3 up to 60 seconds, with more formats available via FFmpeg. If conversion fails, the clip is too long or the format is explicitly rejected, Chat sends the original file instead. It does not retry uncertain deliveries.

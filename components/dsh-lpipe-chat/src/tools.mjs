@@ -60,7 +60,7 @@ export function createChatTools({ getConfig, update, channels, store, getAttachm
           additionalProperties: false,
           properties: {
             sent: { type: 'boolean' },
-            deferredCount: { type: 'integer', minimum: 0 },
+            deferredCount: { type: 'integer' },
             channel: { type: 'string' },
             messageIds: { type: 'array', items: { type: 'string' } },
             summary: { type: 'string' },

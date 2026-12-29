@@ -10,6 +10,8 @@
 
 整合包要求 DSH `>=0.3.0-rc.1`，Node.js `^22.19 || >=24`。
 
+整合包 1.0.30 将聊天管线的最低版本更新到 0.8.1，修复了微信和 QQ 能收消息但主对话缺少 `chat_send` 工具的问题。
+
 1. 在 DSH 的插件管理中安装并启用 `dsh-life-pipline`。只需要其中几项功能时，也可以直接安装下表中的 `dsh-lpipe-*` 插件。每条管线只依赖生命核心 `dsh-life-core`，整合包可选。
 2. 打开 **设置 → Lpipe 设置**，选择一种方式绑定 LP 主对话。
    - 使用已有会话时，在侧栏的会话菜单中点击 **设为 LP 主对话**，或在「公共」的「主会话」一栏粘贴会话 ID，再点 **保存**。
@@ -47,6 +49,8 @@ Life Pipline is a set of plugins for DeepSeek Harness (DSH). Life Core binds the
 ### Install and bind the main conversation
 
 The aggregate package requires DSH `>=0.3.0-rc.1` and Node.js `^22.19 || >=24`.
+
+Version 1.0.30 requires Chat 0.8.1 or later in the 0.8 series. This fixes a missing `chat_send` tool in the main conversation even when WeChat and QQ could receive messages.
 
 1. In DSH Plugin Manager, install and enable `dsh-life-pipline`. If you only need a few features, install the corresponding `dsh-lpipe-*` plugins listed below. Each pipeline requires only `dsh-life-core`. The aggregate package is optional.
 2. Open **Settings → Lpipe 设置** and choose how to bind the LP main conversation.

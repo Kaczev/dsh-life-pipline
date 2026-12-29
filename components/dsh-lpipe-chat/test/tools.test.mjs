@@ -8,6 +8,7 @@ process.env.DSH_HOME = mkdtempSync(join(tmpdir(), 'life-chat-tools-'));
 
 const { saveConfig, loadConfig } = await import('../src/config.mjs');
 const { createChatTools } = await import('../src/tools.mjs');
+const { withAgentToolRegistry } = await import('dsh-life-core/main-session');
 const store = await import('../src/store.mjs');
 
 const OWNER = 'o9cq80-haFOaIzGnbpifvhAoGuWA@im.wechat';
@@ -41,6 +42,16 @@ const tools = Object.fromEntries(
   createChatTools({ getConfig: loadConfig, update: (fn) => fn(loadConfig()), channels, store })
     .map((tool) => [tool.name, tool]),
 );
+
+test('the DSH registry accepts every Chat output schema and exposes chat_send to the main agent', async () => {
+  await withAgentToolRegistry({}, AgentToolRegistry => {
+    const registry = new AgentToolRegistry();
+    const agent = { id: 'session-main' };
+    for (const tool of Object.values(tools)) registry.register(tool);
+    registry.set(agent, Object.keys(tools));
+    assert.equal(registry.get('chat_send', agent), tools.chat_send);
+  });
+});
 
 test('chat_send advertises only supported media and keeps routing and conclusion rules at the call site', async () => {
   const { description, parameters, execute } = tools.chat_send;
