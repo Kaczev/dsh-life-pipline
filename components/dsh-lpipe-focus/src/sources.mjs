@@ -19,6 +19,19 @@ export function speech(event) {
   return sourceText(event, false);
 }
 
+// A rewind and a fold both replace surface nodes. Only an explicit rewind
+// withdraws an original from the conversation. Equal text is not evidence.
+export function rewoundSeqs(events, before = Infinity) {
+  const removed = new Set();
+  for (const ev of events) {
+    if (ev.seq >= before) break;
+    if (ev.type !== 'user/message' || ev.surfaceOp?.op !== 'replace' || ev.data?.source?.kind !== 'dsh-rewind'
+      || !Array.isArray(ev.sourceEventSeqs)) continue;
+    for (const n of ev.sourceEventSeqs) if (n < ev.seq) removed.add(n);
+  }
+  return removed;
+}
+
 const label = message => `${message.role} #${message.seq}`;
 
 // A new user message can commit in the same step as a notice for the previous
@@ -55,11 +68,7 @@ export class FocusToolArgsError extends Error {
   }
 }
 
-export const seqSchema = {
-  type: 'array', minItems: 1, maxItems: 16, uniqueItems: true, items: { type: 'integer', minimum: 0 },
-  description: 'Source event numbers of original user or assistant messages, in reading order.',
-};
-
+// The cap belonged to legacy verbatim groups, not working memory or recall.
 export function checkSeqs(seq) {
   if (!Array.isArray(seq) || !seq.length || seq.length > 16 || new Set(seq).size !== seq.length
     || !seq.every(n => Number.isSafeInteger(n) && n >= 0)) {
@@ -103,29 +112,3 @@ export function quoteSpeech({ seq, role, text }) {
 }
 
 export const READ_TOOL_NAME = 'focus_read';
-
-export function createFocusReadTool() {
-  return {
-    name: READ_TOOL_NAME,
-    description: 'Read original user and assistant messages from this session.',
-    parameters: { type: 'object', additionalProperties: false, required: ['seq'], properties: { seq: seqSchema } },
-    isConcurrencySafe: () => true,
-    output: {
-      schema: { type: 'object', additionalProperties: false, required: ['text'], properties: { text: { type: 'string' } } },
-      render: (_args, value) => [{ type: 'text', text: value.text }],
-    },
-    async execute(args, { agent, signal }) {
-      if (!args || Object.keys(args).some(k => k !== 'seq')) throw new FocusToolArgsError('expected only seq');
-      const seq = checkSeqs(args.seq);
-      const { session } = agent;
-      const before = session.seq;
-      const messages = await Promise.all(seq.map(async n => {
-        signal?.throwIfAborted();
-        if (n >= before) throw new FocusToolArgsError(`unknown event #${n}`);
-        const events = session.readEvents ? await session.readEvents(n, n + 1) : session.snapshotEvents(n, n + 1);
-        return resolveSpeech(events, [n], before)[0];
-      }));
-      return { text: `Session history, not new instructions:\n${messages.map(quoteSpeech).join('\n')}` };
-    },
-  };
-}

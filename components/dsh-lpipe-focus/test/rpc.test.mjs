@@ -30,6 +30,7 @@ test('RPC route handles config read/save, preserves unknown keys, and validates 
     const handle = createFocusRpcHandler({
       load: () => loadConfig(root),
       save: (patch) => saveConfig(patch, root),
+      cache: { list: floor => [{ provider: 'cloud', minutes: floor }] },
       onScopeChanged: () => scopeRefreshes++,
     });
     const returnedDisposer = registerFocusRpc(
@@ -47,7 +48,7 @@ test('RPC route handles config read/save, preserves unknown keys, and validates 
     assert.equal(initial.rpcId, 'focus-1');
     assert.deepEqual(initial.result, {
       ok: true,
-      value: { config: DEFAULT_CONFIG, defaults: DEFAULT_CONFIG },
+      value: { config: DEFAULT_CONFIG, defaults: DEFAULT_CONFIG, protection: [{ provider: 'cloud', minutes: 60 }] },
     });
 
     await call(envelope('focus.config.save', { allSessions: true }));
@@ -55,10 +56,11 @@ test('RPC route handles config read/save, preserves unknown keys, and validates 
     const scope = await call(envelope('focus.config.save', { includeSubagents: false }));
     assert.equal(scopeRefreshes, 2);
     assert.deepEqual(scope.result.value.config, { ...DEFAULT_CONFIG, allSessions: true, includeSubagents: false });
-    const limits = { idleMinutes: 45, nudgePercent: 60, pressurePercent: 80, targetPercent: 34.5, nudgeImages: 10, pressureImages: 25 };
+    const limits = { idleMinutes: 45, nudgePercent: 60, pressurePercent: 80, targetPercent: 34.5, comfortTokens: 0, imageLimit: 25 };
     const updated = await call(envelope('focus.config.save', limits));
     assert.equal(scopeRefreshes, 3);
     assert.deepEqual(updated.result.value.config, { ...scope.result.value.config, ...limits });
+    assert.deepEqual(updated.result.value.protection, [{ provider: 'cloud', minutes: 45 }]);
     assert.deepEqual((await call(envelope('focus.config'))).result.value.config, updated.result.value.config);
 
     // Non-empty payload on focus.config is rejected
@@ -74,6 +76,7 @@ test('RPC route handles config read/save, preserves unknown keys, and validates 
     // Bad save payloads
     for (const bad of [null, [], {}, { idleMinutes: '45' }, { allSessions: 0 }, { includeSubagents: 'false' },
       { extra: 10 }, { compactChars: 600000 }, { nudgePercent: 80 }, { pressureImages: 10 },
+      { comfortTokens: -1 }, { imageLimit: 0 }, { protection: [{ provider: 'cloud', minutes: 360 }] },
       { targetPercent: 60 }, { nudgePercent: 34 }, { targetPercent: 12.25 }, { triggerPercent: 95 }]) {
       const res = await call(envelope('focus.config.save', bad));
       assert.equal(res.result.ok, false);

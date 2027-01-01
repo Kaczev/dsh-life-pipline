@@ -1,4 +1,4 @@
-import { FocusToolArgsError, checkSeqs, seqSchema } from './sources.mjs';
+import { FocusToolArgsError, checkSeqs } from './sources.mjs';
 import { isImageId } from './images.mjs';
 
 export const MAX_KEY_LENGTH = 120;
@@ -7,32 +7,9 @@ const KEBAB_KEY = new RegExp(KEY_PATTERN, 'u');
 const TEXT_FORBIDDEN_CONTROLS = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/u;
 export const ANCHOR_KEY = /^(?:[a-z0-9]+(?:-[a-z0-9]+)*)(?:-v[1-9][0-9]*|:[1-9][0-9]*:[1-9][0-9]*)$/u;
 
-export const threadParameters = {
-  type: 'object', additionalProperties: false, required: ['threads'],
-  properties: {
-    threads: {
-      type: 'array', minItems: 1,
-      description: 'New equivalence layers or pending updates, one entry per thread.',
-      items: { type: 'object', additionalProperties: false, required: ['id'], properties: {
-        id: { type: 'string', pattern: KEY_PATTERN, maxLength: MAX_KEY_LENGTH,
-          description: 'Descriptive thread ID using lowercase letters, digits, and single hyphens. Reuse it to continue a thread.' },
-        context: { type: 'string', pattern: '\\S',
-          description: 'The meaning and effects of this part of the thread, including reasoning, constraints, outcomes, and their scope.' },
-        pending: { type: ['string', 'null'], pattern: '\\S',
-          description: 'All unresolved requests, commitments, and follow-up in this thread, including paused or conditional ones. Use null to clear. Required when continuing a thread with pending items.' },
-        verbatim: { type: 'array', description: 'Groups of original messages whose exact wording must remain available.',
-          items: { type: 'object', additionalProperties: false, required: ['note', 'seq'], properties: {
-            note: { type: 'string', pattern: '\\S', description: 'Why these messages matter together.' },
-            seq: seqSchema,
-          } } },
-        supersedes: { type: 'array', uniqueItems: true, items: { type: 'string' },
-          description: 'Earlier layer or source anchor IDs fully replaced by this entry, alone or together with other entries in this call. May span threads.' },
-      } },
-    },
-    images: { type: 'array', uniqueItems: true, items: { type: 'string' },
-      description: 'Images to keep visible by attachment ID or unique SHA-256 prefix (8+ hex digits). Omit to retain the selection; pass [] to clear it.' },
-  },
-};
+// Replay-only fields. No version of this schema is exposed to the model.
+const batchFields = new Set(['threads', 'images']);
+const rowFields = new Set(['id', 'context', 'pending', 'verbatim', 'supersedes']);
 
 export function checkKey(key, field) {
   if (typeof key !== 'string' || key.length > MAX_KEY_LENGTH || !KEBAB_KEY.test(key)) {
@@ -76,7 +53,7 @@ export function selection(args) {
 function checkFields(object, properties, field) {
   if (!object || typeof object !== 'object' || Array.isArray(object)) throw new FocusToolArgsError(`${field} must be an object`);
   for (const name of Object.keys(object)) {
-    if (!Object.hasOwn(properties, name)) throw new FocusToolArgsError(`unexpected property "${field}.${name}"`);
+    if (!properties.has(name)) throw new FocusToolArgsError(`unexpected property "${field}.${name}"`);
   }
 }
 
@@ -91,12 +68,11 @@ export function updatePending(map, threads) {
 // the same old layer twice but never rely on its sibling's newly minted key.
 export function validateFocusEquateArgs(args, history = {}) {
   const { nextBatch = 1, layersByKey = new Map(), currentPending = new Map(), anchors = new Map(), retired = new Set() } = history;
-  const { properties } = threadParameters;
-  checkFields(args, properties, 'arguments');
+  checkFields(args, batchFields, 'arguments');
   if (!Array.isArray(args.threads) || !args.threads.length) throw new FocusToolArgsError('threads must be a nonempty array');
   const ids = new Set(), replaced = new Set(), pending = new Map(currentPending);
   const threads = Array.from(args.threads, (row, i) => {
-    checkFields(row, properties.threads.items.properties, `threads[${i}]`);
+    checkFields(row, rowFields, `threads[${i}]`);
     const { id } = row;
     checkKey(id, `threads[${i}].id`);
     if (ids.has(id)) throw new FocusToolArgsError(`duplicate thread "${id}"`);

@@ -1,25 +1,21 @@
 # 聚焦管线导航
 
-聚焦管线只依赖生命核心。等效层保留各条脉络的经历、依据和结果，单独更新未兑现事项，不安排下一步。默认作用于 LP 主会话及其子智能体；范围和整理阈值可在「Lpipe 设置」中调整。
+聚焦 7.0 管理当前会话的工作记忆。默认用于 LP 主对话和它的子智能体。安装与设置见 [README.md](README.md)，工程约束与验收见仓库内 [DESIGN.md](DESIGN.md)。
 
-- [src/index.js](src/index.js)：宿主装配、会话门禁、工具和系统提示注册、`agent/pre-step` 与诊断写入。
-- [DESIGN.md](DESIGN.md)：多脉络等效、回收与恢复的设计约定和验收场景。仅在源码仓库中提供，不随 npm 包发布。
-- [src/config.mjs](src/config.mjs)：作用域、闲置时间、提醒线与回落目标，旧配置兼容和原子保存。
-- [src/rpc.mjs](src/rpc.mjs)：`focus.config` 与 `focus.config.save` 接口；有效保存后即时刷新 Agent 工具范围。
-- [src/threads.mjs](src/threads.mjs)：多脉络参数、待续更新、跨脉络替代与整批校验。
-- [src/tools.mjs](src/tools.mjs)：`focus_equate` 执行、原话核验和新旧回执重放。
-- [src/sources.mjs](src/sources.mjs)：真人与助手发言序号提示、原文定位及读取。
-- [src/archive.mjs](src/archive.mjs)：`focus_read` 目录、分页回读和原生压缩后的恢复入口。
-- [src/images.mjs](src/images.mjs)：从会话历史解析附件 ID、唯一哈希前缀和已有旧编号，验证附件并生成当前参考集。
-- [src/pressure.mjs](src/pressure.mjs)：按模型预算和在场图片合并提醒，含 [压力回归](test/pressure.test.mjs)。
-- [src/render.mjs](src/render.mjs)：等效层、旧摘录回放、未兑现请求和两种阈值提醒。
-- [README.md](README.md) 是中英使用指南，介绍长对话中的聚焦行为、生效范围和面板设置。
-- [src/surface.mjs](src/surface.mjs)：按系统更新分段，原位保留系统节点，核算替换成本、替换对话区间与参考图，接入回收及恢复。
-- [src/reclaim.mjs](src/reclaim.mjs)：闲置回收、压缩线上的分级回收计划与净收益检查；[回收测试](test/reclaim.test.mjs)覆盖目标线与多轮目录合并。
-- [src/prompt.mjs](src/prompt.mjs)：英文系统提示词，定义等效层并说明折叠时机；替换区间见工具说明。
-- [client/panel.js](client/panel.js)：作用域、数值编辑、保存、撤回与读取失败重试；由 [构建脚本](scripts/build-client.mjs) 生成 [lib/client.js](lib/client.js)。
-- [assets/icon.png](assets/icon.png)：插件图标。
-- [test/surface.test.mjs](test/surface.test.mjs)：连续区间、定义更新、覆盖回收、会话恢复、压缩锁与作用域。
-- [test/contract.test.mjs](test/contract.test.mjs)：字段约束、键不复用、回执匹配与新版事件重放。
-- [test/config.test.mjs](test/config.test.mjs)、[test/rpc.test.mjs](test/rpc.test.mjs)、[test/client.test.mjs](test/client.test.mjs)：配置、接口与设置面板回归。
-- [package.json](package.json)、[cordis.patch.yml](cordis.patch.yml)：组件声明与挂载行。
+- [src/index.js](src/index.js)：宿主装配、会话门禁、工具与提示注册、诊断。
+- [src/prompt.mjs](src/prompt.mjs)、[src/memory.mjs](src/memory.mjs)：工作记忆提示、具名写入、区间展开、物化来源校验。
+- [src/tools.mjs](src/tools.mjs)、[src/threads.mjs](src/threads.mjs)：写入执行、成功回执关联、状态重放及旧脉络解码。旧契约只用来读历史。
+- [src/sources.mjs](src/sources.mjs)、[src/recall.mjs](src/recall.mjs)：真实发言号、撤回、按名回忆、原话与工具活动搜索、会话内分页。
+- [src/render.mjs](src/render.mjs)、[src/surface.mjs](src/surface.mjs)：双向对话保护、分段替换、预算预检与 `agent/pre-step`。
+- [src/images.mjs](src/images.mjs)：历史附件、哈希冲突、图片卸载和重新挂载。
+- [src/reclaim.mjs](src/reclaim.mjs)、[src/archive.mjs](src/archive.mjs)：闲置重排、压力回收、原生压缩后的有限恢复。
+- [src/cache.mjs](src/cache.mjs)、[src/pressure.mjs](src/pressure.mjs)：供应商缓存保护时长、目标线路估价、图片与文字提醒节流。
+- [src/config.mjs](src/config.mjs)、[src/rpc.mjs](src/rpc.mjs)：设置迁移、原子保存和只读保护时长。
+- [client/panel.js](client/panel.js)：设置面板；从仓库的 [构建脚本](scripts/build-client.mjs) 生成 [lib/client.js](lib/client.js)。
+- [package.json](package.json)、[cordis.patch.yml](cordis.patch.yml)、[assets/icon.png](assets/icon.png)：组件声明、挂载行与图标。
+
+## 仓库回归
+
+- [写入与旧契约](test/contract.test.mjs)、[发言来源](test/sources.test.mjs)、[检索与分页](test/recall.test.mjs)。
+- [表层、重放与会话隔离](test/surface.test.mjs)、[旧回收](test/reclaim.test.mjs)、[图片投影](test/images.test.mjs)。
+- [保护时长](test/cache.test.mjs)、[提醒与计价](test/pressure.test.mjs)、[设置](test/config.test.mjs)、[接口](test/rpc.test.mjs)、[面板](test/client.test.mjs)、[发布清单](test/package.test.mjs)。

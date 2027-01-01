@@ -167,11 +167,11 @@ test('panel field defaults and bounds strictly match host config.mjs', () => {
   }
   assert.deepEqual({ ...h.api.displayValues(DEFAULT_CONFIG) }, {
     idleMinutes: '60',
+    comfortTokens: '256000',
     nudgePercent: '70',
     pressurePercent: '85',
     targetPercent: '40',
-    nudgeImages: '32',
-    pressureImages: '40',
+    imageLimit: '40',
   });
   assert.deepEqual({ ...h.api.DEFAULT_VALUES }, DEFAULT_CONFIG);
   const low = { ...DEFAULT_CONFIG, nudgePercent: 1, targetPercent: 0.5 };
@@ -182,16 +182,18 @@ test('panel field defaults and bounds strictly match host config.mjs', () => {
     assert.ok(h.api.validateDraft(config).errors.targetPercent);
     assert.equal(h.api.normalizeConfig(config), null);
   }
-  for (const key of ['nudgePercent', 'pressurePercent', 'nudgeImages', 'pressureImages']) {
+  for (const key of ['nudgePercent', 'pressurePercent', 'imageLimit']) {
     for (const value of ['', '4K', '7,0', '1e1', '25.5', '0', '9999']) {
       assert.ok(h.api.validateDraft({ ...DEFAULT_CONFIG, [key]: value }).errors[key], `${key} rejected ${value}`);
     }
   }
-  for (const [key, value, label] of [['nudgePercent', 85, '上下文'], ['nudgeImages', 41, '图片']]) {
-    const config = { ...DEFAULT_CONFIG, [key]: value };
-    assert.equal(h.api.validateDraft(config).errors[key], `${label}整理提醒线必须低于紧迫提醒线。`);
-    assert.equal(h.api.normalizeConfig(config), null);
+  const inverted = { ...DEFAULT_CONFIG, nudgePercent: 85 };
+  assert.equal(h.api.validateDraft(inverted).errors.nudgePercent, '上下文整理提醒线必须低于紧迫提醒线。');
+  assert.equal(h.api.normalizeConfig(inverted), null);
+  for (const comfortTokens of ['', '256K', '4.5', '-1', '100000001']) {
+    assert.ok(h.api.validateDraft({ ...DEFAULT_CONFIG, comfortTokens }).errors.comfortTokens);
   }
+  assert.equal(h.api.validateDraft({ ...DEFAULT_CONFIG, comfortTokens: '0' }).values.comfortTokens, 0);
   for (const key of ['allSessions', 'includeSubagents']) {
     assert.equal(h.api.normalizeConfig({ ...DEFAULT_CONFIG, [key]: 'false' }), null);
   }
@@ -207,12 +209,13 @@ test('panel handles load failure with retry protection, and supports edit, reset
     calls.push({ method, payload });
     if (method === 'focus.config') {
       if (failLoad) return { ok: false, error: { code: 'focus/corrupt-config', message: '配置文件损坏' } };
-      return { ok: true, value: { config: { ...savedState }, defaults: { ...DEFAULT_CONFIG } } };
+      return { ok: true, value: { config: { ...savedState }, defaults: { ...DEFAULT_CONFIG },
+        protection: [{ provider: 'route-a', minutes: 120 }, { provider: 'route-b', minutes: 60 }] } };
     }
     if (method === 'focus.config.save') {
       if (failSave) return { ok: false, error: { code: 'focus/failed', message: '写入失败' } };
       savedState = { ...savedState, ...payload };
-      return { ok: true, value: { config: { ...savedState } } };
+      return { ok: true, value: { config: { ...savedState }, protection: [{ provider: 'route-b', minutes: savedState.idleMinutes }] } };
     }
     throw new Error(`unexpected ${method}`);
   };
@@ -238,13 +241,17 @@ test('panel handles load failure with retry protection, and supports edit, reset
 
   tree = walk(h.render(rpc));
   const inputs = tree.filter((n) => n.type === 'input');
-  assert.deepEqual(inputs.map((node) => node.props.id), ['focus-idleMinutes', 'focus-nudgePercent', 'focus-pressurePercent', 'focus-targetPercent', 'focus-nudgeImages', 'focus-pressureImages']);
-  assert.deepEqual(inputs.map(n => tree.find(item => item.props.id === `${n.props.id}-unit`).children[0]), ['分钟', '%', '%', '%', '张', '张']);
+  assert.deepEqual(inputs.map((node) => node.props.id), ['focus-idleMinutes', 'focus-comfortTokens', 'focus-nudgePercent', 'focus-pressurePercent', 'focus-targetPercent', 'focus-imageLimit']);
+  assert.deepEqual(inputs.map(n => tree.find(item => item.props.id === `${n.props.id}-unit`).children[0]), ['分钟', 'token', '%', '%', '%', '张']);
+  assert.deepEqual(tree.filter(n => n.type === 'dt').map(n => n.children[0]), ['route-a', 'route-b']);
+  assert.deepEqual(tree.filter(n => n.type === 'dd').map(n => n.children[0]), ['2 小时', '1 小时']);
   assert.match(tree.find(n => n.props.id === 'focus-target-hint').children[0], /DSH 自动压缩线（100%）/);
+  assert.match(tree.find(n => n.props.id === 'focus-comfortTokens-range').children[0], /0 关闭/);
+  const hints = { idleMinutes: 'idle', comfortTokens: 'comfort', imageLimit: 'image', targetPercent: 'target' };
   for (const { props } of inputs) {
     assert.equal(props.inputMode, props.id === 'focus-targetPercent' ? 'decimal' : 'numeric');
     for (const id of props['aria-describedby'].split(' ')) assert.ok(tree.some(n => n.props.id === id), id);
-    assert.ok(props['aria-describedby'].includes(props.id === 'focus-idleMinutes' ? 'focus-idle-hint' : props.id === 'focus-targetPercent' ? 'focus-target-hint' : 'focus-threshold-hint'));
+    assert.ok(props['aria-describedby'].includes(`focus-${hints[props.id.slice(6)] ?? 'threshold'}-hint`));
     assert.ok(tree.some(n => n.type === 'label' && n.props.htmlFor === props.id));
   }
   assert.ok(tree.some((n) => n.type === 'h3' && n.children.includes('Lpipe Focus')), 'section header aligns with sibling Lpipe blocks');
@@ -255,17 +262,17 @@ test('panel handles load failure with retry protection, and supports edit, reset
   assert.equal(findBtn('恢复默认').props.disabled, true);
 
   // Equal or inverted thresholds disable saving until corrected.
-  inputs[3].props.onChange({ target: { value: '70' } });
+  inputs[4].props.onChange({ target: { value: '70' } });
   tree = walk(h.render(rpc));
   assert.equal(findBtn('保存').props.disabled, true);
   assert.equal(tree.find(n => n.props.id === 'focus-targetPercent').props['aria-invalid'], true);
   assert.match(tree.find(n => n.props.id === 'focus-status-text').children[0], /回落目标必须低于/);
-  inputs[3].props.onChange({ target: { value: '40' } });
-  inputs[1].props.onChange({ target: { value: '85' } });
+  inputs[4].props.onChange({ target: { value: '40' } });
+  inputs[2].props.onChange({ target: { value: '85' } });
   tree = walk(h.render(rpc));
   assert.equal(findBtn('保存').props.disabled, true);
   assert.equal(tree.find(n => n.props.id === 'focus-nudgePercent').props['aria-invalid'], true);
-  inputs[1].props.onChange({ target: { value: '65' } });
+  inputs[2].props.onChange({ target: { value: '65' } });
   tree = walk(h.render(rpc));
   assert.equal(findBtn('保存').props.disabled, false);
   assert.equal(findBtn('撤回').props.disabled, false);
@@ -277,7 +284,7 @@ test('panel handles load failure with retry protection, and supports edit, reset
   assert.equal(findBtn('保存').props.disabled, true);
 
   // Edit again and Save
-  const draft = { idleMinutes: 45, nudgePercent: 50, pressurePercent: 80, targetPercent: 35.5, nudgeImages: 12, pressureImages: 24 };
+  const draft = { idleMinutes: 45, nudgePercent: 50, pressurePercent: 80, targetPercent: 35.5, comfortTokens: 0, imageLimit: 24 };
   for (const [key, value] of Object.entries(draft)) {
     tree.find(n => n.props.id === `focus-${key}`).props.onChange({ target: { value: String(value) } });
   }
@@ -290,6 +297,7 @@ test('panel handles load failure with retry protection, and supports edit, reset
   assert.equal(findBtn('恢复默认').props.disabled, false);
   assert.equal(calls.at(-1).method, 'focus.config.save');
   assert.deepEqual({ ...calls.at(-1).payload }, draft);
+  assert.deepEqual(tree.filter(n => n.type === 'dd').map(n => n.children[0]), ['45 分钟']);
 
   // Reset to defaults updates draft only until saved
   findBtn('恢复默认').props.onClick();
@@ -342,12 +350,12 @@ test('panel handles load failure with retry protection, and supports edit, reset
   assert.ok(switches().every(n => n.props.disabled));
   await tick();
   tree = walk(h.render(rpc));
-  assert.deepEqual({ ...calls.at(-1).payload }, { idleMinutes: 60, nudgePercent: 70, pressurePercent: 85, targetPercent: 40, nudgeImages: 32, pressureImages: 40 });
+  assert.deepEqual({ ...calls.at(-1).payload }, { idleMinutes: 60, nudgePercent: 70, pressurePercent: 85, targetPercent: 40, comfortTokens: 256_000, imageLimit: 40 });
   assert.deepEqual(states(), [true, false]);
   assert.deepEqual(savedState, { ...DEFAULT_CONFIG, allSessions: true, includeSubagents: false });
   assert.equal(findBtn('保存').props.disabled, true);
 
-  tree.find(n => n.props.id === 'focus-nudgeImages').props.onChange({ target: { value: '40' } });
+  tree.find(n => n.props.id === 'focus-imageLimit').props.onChange({ target: { value: '0' } });
   tree = walk(h.render(rpc));
   assert.equal(findBtn('保存').props.disabled, true);
   failSave = true;
@@ -356,5 +364,5 @@ test('panel handles load failure with retry protection, and supports edit, reset
   tree = walk(h.render(rpc));
   assert.deepEqual(states(), [true, false]);
   assert.match(status(), /写入失败/);
-  assert.match(status(), /图片整理提醒线必须低于/);
+  assert.match(status(), /图片整理提醒线需在/);
 });

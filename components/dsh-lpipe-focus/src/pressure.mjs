@@ -70,19 +70,37 @@ const own = source => source?.kind === FOCUS_SOURCE_KIND;
 const notice = source => own(source) && (source.layer === 'pressure' || source.layer === 'nudge');
 const levelOf = (value, warn, critical) => value >= critical ? 2 : value >= warn ? 1 : 0;
 
-function classify({ tokens, budget, imageCount }, config, contextWork = true, imageWork = true) {
-  const text = contextWork ? levelOf(tokens * 100, budget * config.nudgePercent, budget * config.pressurePercent) : 0;
-  const images = imageWork ? levelOf(imageCount, config.nudgeImages, config.pressureImages) : 0;
-  const highest = Math.max(text, images);
+function contextLevel({ tokens, budget }, config) {
+  const normal = Math.min(budget * config.nudgePercent, (config.comfortTokens || Infinity) * 100);
+  return levelOf(tokens * 100, normal, budget * config.pressurePercent);
+}
+
+function classify(context, images) {
   return {
-    level: highest === 2 ? 'critical' : highest === 1 ? 'elevated' : null,
-    reason: !highest ? null : text === images ? 'both' : text > images ? 'context' : 'image',
+    level: context === 2 ? 'critical' : context || images ? 'elevated' : null,
+    reason: context ? images ? 'both' : 'context' : images ? 'image' : null,
   };
 }
 
 function visibleImages(message) {
   if (!Array.isArray(message?.content)) return 0;
   return message.content.reduce((n, b) => n + Number(b?.type === 'image' && !b.offloaded), 0);
+}
+
+// measure() has already priced committed nodes. For inputs and hypothetical
+// replacements, substitute the routed image price for the structural estimate.
+export function estimateUncommitted(msg, estimate, llm, route) {
+  const images = Array.isArray(msg.content) && msg.content.filter(b => b.type === 'image');
+  if (!images?.length || !route?.provider || !route.model || !llm?.imageRequestPricing) return estimate(msg);
+  let prices;
+  try {
+    prices = llm.imageRequestPricing(route.provider, route.model)?.priceImages(images);
+  } catch { /* a route may disappear between steps */ }
+  if (!Array.isArray(prices) || prices.length !== images.length || prices.some(p =>
+    !Number.isFinite(p?.visualTokens) || p.visualTokens < 0 || typeof p.text !== 'string')) return estimate(msg);
+  let i = 0;
+  const content = msg.content.map(b => b.type === 'image' ? { type: 'text', text: prices[i++].text } : b);
+  return estimate({ ...msg, content }) + prices.reduce((n, p) => n + p.visualTokens, 0);
 }
 
 function inspectPressure({ session, incoming = [], evs, lastLayerIdx = -1, tokenMeter, llm, onDiagnostic,
@@ -95,13 +113,21 @@ function inspectPressure({ session, incoming = [], evs, lastLayerIdx = -1, token
   }
   let tokens = measured?.totalTokens ?? 0;
   let imageCount = 0, newImages = 0, work = 0;
-  let nudged = false, criticalCount = 0, lastCritical;
+  let nudged = false, imageNudged = false, retainedSeen = false, criticalCount = 0, lastCritical;
   const estimate = msg => measured ? tokenMeter.estimateMessage?.(msg) ?? 0 : 0;
   function account(msg, images, cost) {
     const source = msg.source;
     if (own(source)) {
+      if (source.layer === 'image-selection') {
+        // A picture-only edit starts a new image span, never a new text span.
+        newImages = 0;
+        imageNudged = false;
+      }
+      if (notice(source) && (source.reason === 'image' || source.reason === 'both')) imageNudged = true;
+      if (source.reason === 'image') return;
       if (source.layer === 'nudge') nudged = true;
       if (source.layer === 'pressure') {
+        if (source.retained) { retainedSeen = true; return; }
         // The old character notice has no growth baseline. Treat it as a
         // warning, so a real critical crossing can still upgrade it once.
         if (Number.isFinite(source.tokens) && Number.isFinite(source.imageCount)) {
@@ -129,38 +155,43 @@ function inspectPressure({ session, incoming = [], evs, lastLayerIdx = -1, token
     account(msg, images, node?.seq === ev.seq ? node?.tokens : undefined);
   }
   for (const msg of incoming) {
-    const images = visibleImages(msg), cost = estimate(msg);
+    const images = visibleImages(msg);
+    const cost = measured ? estimateUncommitted(msg, estimate, llm, header?.config ?? session.requestHeader?.()?.config) : 0;
     imageCount += images;
     tokens += cost;
     account(msg, images, cost);
   }
-  return { stats: { tokens, budget, imageCount }, newImages, work, nudged, criticalCount, lastCritical };
+  return { stats: { tokens, budget, imageCount }, newImages, work, nudged, imageNudged, retainedSeen, criticalCount, lastCritical };
 }
 
 // Cleanup is independent of reminder pacing and may reclaim superseded layers
 // even if there is no new work to fold.
 export function measurePressure(options) {
   const { stats } = inspectPressure(options);
-  return { ...stats, ...classify(stats, options.config) };
+  return { ...stats, ...classify(contextLevel(stats, options.config), stats.imageCount >= options.config.imageLimit) };
 }
 
 export function evaluatePressure(options) {
   const { session, incoming = [], config, lastLayerIdx = -1, onDiagnostic } = options;
   if (incoming.some(msg => notice(msg.source))) return null;
-  const { stats, work, newImages, nudged, criticalCount, lastCritical } = inspectPressure(options);
+  const { stats, work, newImages, nudged, imageNudged, retainedSeen, criticalCount, lastCritical } = inspectPressure(options);
   const { tokens, budget, imageCount } = stats;
-  // Do not repeatedly fold a large fixed prefix or the references just selected.
+  // The surface boundary comes from verified fold receipts, not from a guess
+  // based on text. Never charge the new-work quota for our own projections.
   const minimum = lastLayerIdx < 0 ? 1 : Math.min(2048, Math.ceil(budget / 100));
-  const { level, reason } = classify(stats, config, work >= minimum || newImages > 0, newImages > 0);
-  if (!level || (level === 'elevated' && (nudged || lastCritical))) return null;
-  if (lastCritical) {
-    // At most one retry per unconverted span. Compare only a currently critical
-    // dimension to avoid triggering on unrelated small requests or stale usage.
-    const grew = reason !== 'image' && tokens - lastCritical.tokens >= Math.ceil(budget / 20);
-    const added = reason !== 'context' && imageCount - lastCritical.imageCount >= Math.ceil(config.pressureImages / 10);
-    if (criticalCount >= 2 || !(grew || added)) return null;
+  const enough = work >= minimum || (lastLayerIdx < 0 && newImages > 0);
+  const images = !imageNudged && newImages > 0 && imageCount >= config.imageLimit;
+  let context = contextLevel(stats, config);
+  const retained = !enough && context === 2 && lastLayerIdx >= 0 && !lastCritical && !retainedSeen
+    && own(options.evs[lastLayerIdx]?.data?.source);
+  if (!retained) {
+    if (!enough || (context === 1 && (nudged || lastCritical || retainedSeen))) context = 0;
+    // One critical escalation and at most one retry after another 5% of B.
+    if (lastCritical && (criticalCount >= 2 || tokens - lastCritical.tokens < Math.ceil(budget / 20))) context = 0;
   }
-  const result = { level, reason, tokens, imageCount, ...(Number.isFinite(budget) ? { budget } : {}) };
+  const { level, reason } = classify(context, images);
+  if (!level) return null;
+  const result = { level, reason, tokens, imageCount, ...(retained && { retained }), ...(Number.isFinite(budget) ? { budget } : {}) };
   onDiagnostic?.({ event: level === 'critical' ? 'pressure' : 'nudged', sessionId: session.id, ...result });
   return result;
 }

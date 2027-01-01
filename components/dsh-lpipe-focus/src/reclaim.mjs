@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { activeGroups, buildAnchorMessage, createFocusUserMessage, FOCUS_SOURCE_KIND, projectedText } from './render.mjs';
+import { activeGroups, buildAnchorMessage, createFocusUserMessage, FOCUS_SOURCE_KIND, memoryText, projectedText } from './render.mjs';
 import { historyIndex } from './archive.mjs';
 
 const threadOf = layer => layer.id ?? 'legacy';
@@ -13,7 +13,7 @@ function render(row, events, retired) {
     const groups = item.groups.filter(g => !retired.has(g.key) && !projection.omit.includes(g.key));
     return groups.length ? buildAnchorMessage(groups) : null;
   }
-  const text = projectedText(item.layer, events, retired, projection);
+  const text = projectedText(item.layer, events, retired, projection, original);
   if (!text) return null;
   if (!item.layer.threads && retired.has(item.layer.key) && !projection.index) {
     return buildAnchorMessage(activeGroups(item.layer, retired).filter(g => !projection.omit.includes(g.key)));
@@ -21,7 +21,121 @@ function render(row, events, retired) {
   return createFocusUserMessage({ text, source: { ...original.source, projection } });
 }
 
-export function planCollection({ evs, events, history, idle, tokens, budget, config, meter, measurement }) {
+// Keep the v4–6 collector for sessions that have never written a named memory.
+// Once migrated, a free-text account is never a candidate for age-based eviction.
+export function planCollection(options) {
+  if (options.history.memories?.some(e => !e.legacy)) return collectMemories(options);
+  return collectLegacy(options);
+}
+
+function collectMemories({ evs, events, history, idle, tokens, budget, config, meter, measurement }) {
+  const pressure = Number.isFinite(budget) && tokens >= budget;
+  if (!pressure && !idle) return;
+  const target = Math.floor(budget * (config.targetPercent ?? 40) / 100);
+  const cost = msg => meter?.estimateMessage?.(msg) ?? Math.ceil(msg.content.reduce((n, b) => n + (b.text?.length ?? 0), 0) / 4);
+  const removedKeys = [], shortened = [], archived = [], spans = [], runs = [];
+  const actions = [], seen = new Set();
+  const legacy = new Map(history.memories.filter(e => e.legacy && e.mode !== 'retired').map(e => [e.name, e]));
+  function asView(ev, item) {
+    if (item?.kind === 'memory' || item?.kind === 'memory-view') return item;
+    if (!['equivalence', 'anchors'].includes(item?.kind)) return;
+    const p = ev.data.source.projection ?? {}, entries = [], short = [];
+    function include(name, brief) {
+      const entry = legacy.get(name);
+      if (!entry) return;
+      entries.push(entry);
+      if (brief) short.push(entry.key);
+    }
+    if (item.groups) for (const g of item.groups) include(g.key, true);
+    for (const row of item.layer?.threads ?? (item.layer ? [item.layer] : [])) {
+      const archived = p.archived?.includes(row.key);
+      if (!archived) include(row.key, false);
+      for (const g of activeGroups(row)) if (!p.omit?.includes(g.key)) {
+        include(g.key, archived || history.retired.has(row.key) || p.short?.includes(g.key));
+      }
+    }
+    return { entries, short, hidden: Boolean(p.index || p.archived?.length || p.omit?.length) };
+  }
+  let after = tokens;
+  // Do not coalesce across an instruction, raw turn, checkpoint, reference
+  // image or another plugin. Each surviving entry stays in its original run.
+  for (const [i, ev] of evs.entries()) {
+    const item = asView(ev, history.visibleLayers.get(ev.seq));
+    if (!item) continue;
+    let run = runs.at(-1);
+    if (!run || run.end !== i - 1) {
+      run = { start: i, end: i, original: 0, entries: [], short: new Set(), hidden: false };
+      runs.push(run);
+    }
+    run.end = i;
+    const node = measurement?.nodes?.[i];
+    run.original += node?.seq === ev.seq ? node.tokens : cost(ev.data);
+    run.hidden ||= item.hidden || ev.data.source.view?.hidden === true;
+    for (const entry of item.entries) {
+      if (history.current.get(entry.name) !== entry || seen.has(entry.key)) {
+        removedKeys.push(entry.key);
+        continue;
+      }
+      seen.add(entry.key);
+      run.entries.push(entry);
+      if (item.short.includes(entry.key)) run.short.add(entry.key);
+      if (entry.seq && entry.mode === 'keep' && !run.short.has(entry.key)) actions.push({ run, entry, tier: 1 });
+      if (entry.seq || entry.mode === 'remember' || item.short.includes(entry.key)) actions.push({ run, entry, tier: 2 });
+    }
+  }
+  function renderRun(run) {
+    const keys = run.entries.map(e => e.key), short = [...run.short];
+    const view = { keys, short, ...(run.hidden && { hidden: true }) };
+    const text = memoryText(run.entries, events, short, run.hidden) || '<folded/>';
+    return createFocusUserMessage({ text, source: { kind: FOCUS_SOURCE_KIND, layer: 'memory-view', view } });
+  }
+  for (const run of runs) {
+    run.msg = renderRun(run);
+    run.size = cost(run.msg);
+    after += run.size - run.original;
+  }
+  if (pressure && after > target) {
+    // Only the replaceable last, automatic block can be released. In
+    // particular never reattach a projected image while removing that block.
+    for (const [i, ev] of evs.entries()) {
+      if (after <= target || ev.type !== 'user/message') continue;
+      const { source, content } = ev.data;
+      if (source?.kind !== FOCUS_SOURCE_KIND || !['references', 'continuity'].includes(source.layer)
+        || !source.recentSeqs?.length || content.at(-1)?.type !== 'text') continue;
+      if (source.layer === 'references' && events.some(e => e.type === 'image/offload' && e.data.targets.some(t => t.seq === ev.seq))) continue;
+      const { recentSeqs, ...rest } = source;
+      const msg = content.length > 1 ? { id: randomUUID(), role: 'user', content: content.slice(0, -1), source: rest }
+        : createFocusUserMessage({ text: '<folded/>', source: rest });
+      const saved = cost(ev.data) - cost(msg);
+      if (saved > 0) { after -= saved; spans.push({ start: i, end: i, msg }); }
+    }
+    for (const { run, entry, tier } of actions.sort((a, b) => a.tier - b.tier)) {
+      if (after <= target) break;
+      const candidate = { ...run, short: new Set(run.short) };
+      if (tier === 1) candidate.short.add(entry.key);
+      else {
+        candidate.entries = run.entries.filter(e => e !== entry);
+        candidate.short.delete(entry.key);
+        candidate.hidden = true;
+      }
+      candidate.msg = renderRun(candidate);
+      candidate.size = cost(candidate.msg);
+      if (candidate.size >= run.size) continue;
+      after += candidate.size - run.size;
+      (tier === 1 ? shortened : archived).push(entry.key);
+      Object.assign(run, candidate);
+    }
+  }
+  for (const { start, end, msg, original, size } of runs) {
+    if (start === end && msg.content[0].text === evs[start].data.content[0].text) { after += original - size; continue; }
+    spans.push({ start, end, msg });
+  }
+  const net = tokens - after;
+  if (!spans.length || (pressure ? net <= 0 || after >= budget : net < 128)) return;
+  return { spans: spans.sort((a, b) => a.start - b.start), stats: { reason: pressure ? 'threshold' : 'idle', removedKeys, shortened, archived, net } };
+}
+
+function collectLegacy({ evs, events, history, idle, tokens, budget, config, meter, measurement }) {
   const pressure = Number.isFinite(budget) && tokens >= budget;
   if (!pressure && !idle) return;
   const { visibleLayers, retired, currentPending } = history;

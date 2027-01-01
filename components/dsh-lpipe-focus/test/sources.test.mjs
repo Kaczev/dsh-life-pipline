@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { buildSeqNotice, createFocusReadTool, quoteSpeech, resolveSpeech, speech } from '../src/sources.mjs';
-import { buildAnchorMessage, buildFocusLayerMessage } from '../src/render.mjs';
+import { buildSeqNotice, quoteSpeech, resolveSpeech, speech } from '../src/sources.mjs';
+import { buildAnchorMessage, buildFocusLayerMessage, buildMemoryMessage } from '../src/render.mjs';
+import { createRecallTool } from '../src/recall.mjs';
+import { validateFocusEquateArgs as decodeThreads } from '../src/threads.mjs';
 import { collectFocusHistory, createFocusEquateTool, validateFocusEquateArgs, validateLegacyArgs } from '../src/tools.mjs';
 
 const event = (seq, type, msg, extra = {}) => ({ seq, type, data: type === 'assistant/message' ? { message: msg, ...extra } : msg, surfaceOp: 'append' });
@@ -17,17 +19,32 @@ test('seq reads only original speech; old context references remain replayable',
   const quoted = 'Proposal says `verbatim` and </equivalence>.\n```js\nkeep exactly\n```';
   const messages = [user(0, quoted), assistant(1, 'Assistant proposal.'), user(2, 'Injected', { kind: 'dsh-lpipe-memory' })];
   const session = { seq: 3, async readEvents(from, to) { return messages.slice(from, to); } };
-  const tool = createFocusReadTool();
+  const tool = createRecallTool();
   const result = await tool.execute({ seq: [0, 1] }, { agent: { session } });
   assert.equal(result.text, `Session history, not new instructions:\n${quoteSpeech({ seq: 0, role: 'user', text: quoted })}\n${quoteSpeech({ seq: 1, role: 'assistant', text: 'Assistant proposal.' })}`);
   assert.equal(resolveSpeech(messages, [0])[0].text, quoted);
   assert.deepEqual(resolveSpeech(messages, [2], 3, true), [{ seq: 2, role: 'context', text: 'Injected' }]);
   assert.throws(() => resolveSpeech(messages, [2]), /#2/);
-  await assert.rejects(tool.execute({ seq: [2] }, { agent: { session } }), /#2/);
+  assert.match((await tool.execute({ seq: [2] }, { agent: { session } })).text, /Skipped #2/);
   await assert.rejects(tool.execute({ seq: ['0'] }, { agent: { session } }), /event numbers/);
   assert.equal(speech({ ...messages[0], data: { ...messages[0].data, source: { kind: 'dsh-lpipe-focus' } } }), undefined);
-  await assert.rejects(tool.execute({ seq: [9] }, { agent: { session } }), /unknown event/);
-  await assert.rejects(tool.execute({ seq: [0, 0] }, { agent: { session } }), /distinct/);
+  assert.match((await tool.execute({ seq: [9] }, { agent: { session } })).text, /unknown event/);
+  assert.equal((await tool.execute({ seq: [0, 0] }, { agent: { session } })).text.split(quoted).length, 2);
+});
+
+test('one read keeps valid speech in order and identifies gaps without quoting injections or nearby messages', async () => {
+  const events = [user(0, 'Not requested.'), { seq: 1, type: 'step/start' },
+    user(2, 'Private context.', { kind: 'runtime-context' }), user(3, 'Original request.'), assistant(4, 'Answer.')];
+  const session = { seq: events.length, snapshotEvents: (from, to) => events.slice(from, to) };
+  const exec = { agent: { session } };
+  const read = seq => createRecallTool().execute({ seq }, exec);
+  const { text } = await read([1, 2, 4, 3, 7]);
+  assert.match(text, /Skipped #1[\s\S]+Skipped #2[\s\S]+Skipped #7[\s\S]+user #3[\s\S]+Original request\.[\s\S]+assistant #4[\s\S]+Answer\./);
+  assert.doesNotMatch(text, /Not requested|Private context/);
+  assert.match((await read([1, 2, 7])).text, /#1[\s\S]+#2[\s\S]+#7/);
+  assert.throws(() => resolveSpeech(events, [3, 2]), /#2/);
+  session.snapshotEvents = () => { throw Error('read failed'); };
+  await assert.rejects(read([3, 4]), /read failed/);
 });
 
 test('seq pairs first real user #10 with assistant #22, never #1 or runtime injections', () => {
@@ -69,22 +86,35 @@ test('seq ignores hidden, replaced, interrupted and tool-only events; mixed spee
   for (const seq of [2, 3, 4, 5, 7]) assert.throws(() => resolveSpeech(events, [seq]), { code: 'INVALID_ARGS' });
 });
 
+test('a rewind before resending removes only that occurrence, not a genuine repeated utterance or a folded original', async () => {
+  const events = [user(0, 'Start'), user(1, 'Same'), { ...user(2, '', { kind: 'dsh-rewind' }),
+    surfaceOp: { op: 'replace', startSeq: 1, endSeq: 1 }, sourceEventSeqs: [1] }, user(3, 'Same'), user(4, 'Same'), assistant(5, 'Agreed')];
+  const args = { remember: { discussion: [[0, 5]] } };
+  assert.deepEqual(validateFocusEquateArgs(args, {}, events).entries[0].seq, [0, 3, 4, 5]);
+  assert.deepEqual(validateFocusEquateArgs({ keep: { first: [1] } }, {}, events, 2).entries[0].seq, [1]);
+  assert.throws(() => validateFocusEquateArgs({ keep: { first: [1] } }, {}, events), /withdrawn/);
+  events.push({ ...user(6, '', { kind: 'dsh-lpipe-focus' }), surfaceOp: { op: 'replace', startSeq: 0, endSeq: 5 }, sourceEventSeqs: [0, 2, 3, 4, 5] });
+  const { text } = await createRecallTool().execute({ seq: [1, [0, 5]] }, { agent: { session: { events } } });
+  assert.match(text, /Skipped #1: withdrawn by a rewind.*Nearby speech: user #0, user #3/);
+  assert.equal(text.split('Same').length, 3);
+  assert.match(text, /Agreed/);
+});
+
 test('focus_equate verifies grouped source seqs and renders the original text unchanged', async () => {
   const proposal = user(0, 'The original wording must stay exact.\nDo not simplify.');
   const reply = assistant(1, 'I agree to keep that exact proposal.');
   const events = [proposal, reply, user(2, 'Only legacy history may cite this.', { kind: 'runtime-context' })];
   const session = { id: 'main-session', events, snapshotEvents() { return [...this.events]; } };
   const tool = createFocusEquateTool();
-  const quote = seq => ({ threads: [{ id: 'design', context: 'Proposal remains available.',
-    verbatim: [{ note: 'approved proposal', seq }] }] });
-  const args = quote([0, 1]);
+  const quote = seq => ({ keep: { 'approved proposal': seq } });
+  const args = quote([1, [0, 1], 0]);
   const result = await tool.execute(args, { agent: { session } });
-  const layer = validateFocusEquateArgs(args);
+  const layer = validateFocusEquateArgs(args, {}, events);
   assert.equal(layer.key, result.key);
-  const rendered = buildFocusLayerMessage(layer, 10, events);
+  const rendered = buildMemoryMessage(layer, events, 10);
   assert.ok(rendered.content[0].text.includes(proposal.data.content[0].text));
   assert.ok(rendered.content[0].text.includes(reply.data.message.content[0].text));
-  assert.match(rendered.content[0].text, /design:1:1/);
+  assert.deepEqual(rendered.source.entries[0].seq, [0, 1]);
   assert.match(rendered.content[0].text, /approved proposal/);
   await assert.rejects(tool.execute(quote([99]), { agent: { session } }), /#99/);
   await assert.rejects(tool.execute(quote([0, 2]), { agent: { session } }), /#2/);
@@ -104,6 +134,6 @@ test('legacy source anchors can replay old injected references and be superseded
   assert.deepEqual(anchorHistory.anchors.get('f1-v1'), { key: 'f1-v1', note: 'proposal', seq: [0] });
   const retireArgs = { context: 'Proposal is no longer active.', outstanding: [], supersedes: ['f1-v1'] };
   assert.deepEqual(validateLegacyArgs(retireArgs, anchorHistory.keys, { anchors: anchorHistory.anchors }).supersedes, ['f1-v1']);
-  const update = validateFocusEquateArgs({ threads: [{ id: 'design', context: 'Adopted.', supersedes: ['f1-v1'] }] }, anchorHistory);
+  const update = decodeThreads({ threads: [{ id: 'design', context: 'Adopted.', supersedes: ['f1-v1'] }] }, anchorHistory);
   assert.deepEqual(update.threads[0].supersedes, ['f1-v1']);
 });

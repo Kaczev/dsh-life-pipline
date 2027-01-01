@@ -7,12 +7,12 @@ export const focusRoot = () => join(process.env.DSH_HOME?.trim() || join(homedir
 export const configFile = (root = focusRoot()) => join(root, 'config.json');
 
 export const FIELD_BOUNDS = Object.freeze({
-  idleMinutes: Object.freeze({ min: 5, max: 1440, default: 60, label: '闲置整理时长' }),
+  idleMinutes: Object.freeze({ min: 5, max: 1440, default: 60, label: '最短缓存保护时长' }),
+  comfortTokens: Object.freeze({ min: 0, max: 100_000_000, default: 256_000, label: '舒适工作窗口' }),
   nudgePercent: Object.freeze({ min: 1, max: 98, default: 70, label: '上下文整理提醒线' }),
   pressurePercent: Object.freeze({ min: 2, max: 99, default: 85, label: '上下文紧迫提醒线' }),
   targetPercent: Object.freeze({ min: 0.5, max: 97.5, step: 0.5, default: 40, label: '大抛弃回落目标' }),
-  nudgeImages: Object.freeze({ min: 1, max: 999, default: 32, label: '图片整理提醒线' }),
-  pressureImages: Object.freeze({ min: 2, max: 1000, default: 40, label: '图片紧迫提醒线' }),
+  imageLimit: Object.freeze({ min: 1, max: 1000, default: 40, label: '图片整理提醒线' }),
 });
 
 const SCOPE_LABELS = Object.freeze({ allSessions: '所有顶层对话生效', includeSubagents: '包含子智能体' });
@@ -24,7 +24,7 @@ export const DEFAULT_CONFIG = Object.freeze({
 });
 
 const KNOWN_KEYS = new Set(Object.keys(DEFAULT_CONFIG));
-const RETIRED_KEYS = ['compactChars', 'nudgeChars', 'maxConclusionChars'];
+const RETIRED_KEYS = ['compactChars', 'nudgeChars', 'maxConclusionChars', 'nudgeImages', 'pressureImages'];
 
 export class FocusConfigError extends Error {
   constructor(code, message, details = {}) {
@@ -68,10 +68,17 @@ export function normalize(raw, errorCode = 'focus/invalid-config') {
   if (config.targetPercent >= config.nudgePercent) {
     throw new FocusConfigError(errorCode, '大抛弃回落目标必须低于上下文整理提醒线。', { field: 'targetPercent' });
   }
-  for (const [nudge, pressure] of [['nudgePercent', 'pressurePercent'], ['nudgeImages', 'pressureImages']]) {
-    if (config[nudge] >= config[pressure]) {
-      throw new FocusConfigError(errorCode, `${FIELD_BOUNDS[nudge].label}必须低于紧迫提醒线。`, { field: nudge });
+  if (config.nudgePercent >= config.pressurePercent) {
+    throw new FocusConfigError(errorCode, '上下文整理提醒线必须低于紧迫提醒线。', { field: 'nudgePercent' });
+  }
+  if (!Object.hasOwn(raw, 'imageLimit') && (Object.hasOwn(raw, 'nudgeImages') || Object.hasOwn(raw, 'pressureImages'))) {
+    const nudge = Object.hasOwn(raw, 'nudgeImages') ? raw.nudgeImages : 32;
+    const pressure = Object.hasOwn(raw, 'pressureImages') ? raw.pressureImages : 40;
+    if (!Number.isSafeInteger(nudge) || !Number.isSafeInteger(pressure) || nudge < 1 || nudge >= pressure || pressure > 1000) {
+      throw new FocusConfigError(errorCode, '旧版图片提醒线无效，请检查 nudgeImages 和 pressureImages。', { field: 'imageLimit' });
     }
+    // Preserve an individually tuned nudge, otherwise use the old upper line.
+    config.imageLimit = pressure === 40 && nudge !== 32 ? nudge : pressure;
   }
   return config;
 }
@@ -123,15 +130,18 @@ export function saveConfig(patch, root = focusRoot()) {
   const current = existing === null ? DEFAULT_CONFIG : normalize(existing, 'focus/corrupt-config');
   const next = normalize({ ...current, ...patch }, 'focus/bad-request');
 
+  // Retire old fields only on an explicit successful save. Leave extensions alone.
+  const merged = { ...existing, ...next };
+  for (const key of RETIRED_KEYS) delete merged[key];
+  writeFocusJson(root, configFile(root), merged);
+  return next;
+}
+
+export function writeFocusJson(root, target, data) {
   mkdirSync(root, { recursive: true });
-  const target = configFile(root);
   const temporary = `${target}.${randomUUID()}.tmp`;
   try {
-    // Character thresholds cannot be converted to pressure percentages. Retire
-    // only those known fields, and only as part of a successful user save.
-    const merged = { ...existing, ...next };
-    for (const key of RETIRED_KEYS) delete merged[key];
-    writeFileSync(temporary, `${JSON.stringify(merged, null, 2)}\n`, { flag: 'wx' });
+    writeFileSync(temporary, `${JSON.stringify(data, null, 2)}\n`, { flag: 'wx' });
     renameSync(temporary, target);
   } finally {
     try {
@@ -140,5 +150,4 @@ export function saveConfig(patch, root = focusRoot()) {
       if (error?.code !== 'ENOENT') throw error;
     }
   }
-  return next;
 }

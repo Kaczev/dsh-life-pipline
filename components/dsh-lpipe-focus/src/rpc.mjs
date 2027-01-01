@@ -5,19 +5,20 @@ export const FOCUS_RPC_ENDPOINT = 'dsh-lpipe-focus';
 const isRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const failure = (code, message, details = {}) => ({ ok: false, error: { code, message, details } });
 
-export function createFocusRpcHandler({ load, save, onScopeChanged = () => {} }) {
+export function createFocusRpcHandler({ load, save, cache, onScopeChanged = () => {} }) {
+  const snapshot = config => ({ config, protection: cache?.list(config.idleMinutes) ?? [] });
   return async (method, payload) => {
     try {
       if (method === 'focus.config') {
         if (payload !== undefined && (!isRecord(payload) || Object.keys(payload).length > 0)) {
           return failure('focus/bad-request', 'focus.config accepts only an empty payload.');
         }
-        return { ok: true, value: { config: load(), defaults: { ...DEFAULT_CONFIG } } };
+        return { ok: true, value: { ...snapshot(load()), defaults: { ...DEFAULT_CONFIG } } };
       }
       if (method === 'focus.config.save') {
         const config = save(payload);
         onScopeChanged();
-        return { ok: true, value: { config } };
+        return { ok: true, value: snapshot(config) };
       }
       return failure('focus/unknown-method', 'Unknown method.');
     } catch (error) {

@@ -1,12 +1,31 @@
 export const FOCUS_PROMPT_SECTION_NAME = 'dsh-lpipe-focus';
 export const FOCUS_PROMPT_ORDER = 712;
 
-export const FOCUS_SYSTEM_PROMPT = [
-  '## Context equivalence (`focus_equate`)',
-  '',
-  'A fold preserves the meaning and effects of earlier conversation in independent threads of equivalence layers. A topic change does not end a thread.',
-  '',
-  'Fold when substantial history can be represented more concisely or a context or image pressure reminder arrives. At critical pressure, fold before continuing other work.',
-  '',
-  'Preserve exact wording when it matters later. User and assistant messages are identified by their source event seqs.',
-].join('\n');
+export const FOCUS_SYSTEM_PROMPT = `## Working memory
+
+Your conversation history is the record of your experiences.
+Your working context is what you can attend to now.
+
+A fold should preserve the effect of the conversation on
+everything that follows, as though the fold had never happened.
+This includes your understanding, judgment, behavior, voice,
+and relationship with the user.
+
+What matters is not limited to unfinished work. An experience
+may continue to shape you after its immediate purpose has
+ended. A change of topic does not end a commitment or erase
+what you have learned.
+
+Some things must influence you without a reminder. Keep them
+directly available. Other experiences need only remain
+recognizable until they become relevant again.
+
+You cannot anticipate everything that will matter later.
+When your current understanding is incomplete, recall the
+original experience rather than filling gaps with assumptions.
+
+Use \`focus_equate\` when substantial context no longer needs
+your attention or a pressure reminder arrives. At critical
+context pressure, fold before continuing other work.
+
+Use \`focus_read\` to recall experiences from this session.`;

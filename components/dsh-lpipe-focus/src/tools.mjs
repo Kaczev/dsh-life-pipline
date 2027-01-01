@@ -1,9 +1,10 @@
 import { isDeepStrictEqual } from 'node:util';
-import { FOCUS_SOURCE_KIND, MAX_RECENT_DIALOGUE_CHARS } from './render.mjs';
+import { FOCUS_SOURCE_KIND, MAX_RECENT_DIALOGUE_CHARS, renderFocusLayerText } from './render.mjs';
 import { ImageCatalog, ImageReferenceError, verifySelection } from './images.mjs';
-import { checkSeqs, FocusToolArgsError, resolveSpeech } from './sources.mjs';
-import { ANCHOR_KEY, checkKey, checkText, groups, nonblank, selection, threadParameters, updatePending, validateFocusEquateArgs } from './threads.mjs';
-export { MAX_KEY_LENGTH, validateFocusEquateArgs } from './threads.mjs';
+import { checkSeqs, FocusToolArgsError, resolveSpeech, speech } from './sources.mjs';
+import { ANCHOR_KEY, checkKey, checkText, groups, nonblank, selection, updatePending, validateFocusEquateArgs as decodeThreads } from './threads.mjs';
+import { decodeMemorySource, memoryDescription, memoryParameters, recordMemory, validateFocusEquateArgs } from './memory.mjs';
+export { validateFocusEquateArgs };
 
 export const FOCUS_TOOL_NAME = 'focus_equate';
 
@@ -163,7 +164,7 @@ function readBatch(source, state, batches, events, before) {
     if (!Object.hasOwn(args, 'context') && Array.isArray(args.supersedes) && !args.supersedes.length) delete args.supersedes;
     return args;
   });
-  const decoded = validateFocusEquateArgs({ threads, ...selection(batch) }, { ...state, nextBatch });
+  const decoded = decodeThreads({ threads, ...selection(batch) }, { ...state, nextBatch });
   if (!isDeepStrictEqual(decoded, batch)) return null;
   verifySources(decoded, events, before);
   return decoded;
@@ -175,7 +176,28 @@ export function collectFocusHistory(events, beforeSeq = Infinity, session) {
   const layersByKey = new Map(), batches = new Map(), currentPending = new Map();
   const anchors = new Map(), retired = new Set();
   const visibleLayers = new Map();
-  const state = { layersByKey, currentPending, anchors, retired, nextBatch: 1 };
+  const state = { layersByKey, currentPending, anchors, retired, nextBatch: 1,
+    memories: [], current: new Map(), versions: new Map() };
+  let turn = 0;
+  const legacyVersions = new Map();
+  function legacy(name, value) {
+    const current = state.current.get(name);
+    if (!value && (!current || !current.legacy)) return;
+    if (value && current?.text === value.text && isDeepStrictEqual(current?.seq, value.seq)) return;
+    const version = (legacyVersions.get(name) ?? 0) + 1;
+    legacyVersions.set(name, version);
+    recordMemory(state, { name, mode: value ? 'keep' : 'retired', key: `legacy/${name}/${version}`, turn, legacy: true, ...value });
+  }
+  function retire(key) {
+    if (!retired.has(key)) legacy(key, null);
+    retired.add(key);
+  }
+  function anchor(group) {
+    if (anchors.has(group.key)) return;
+    anchors.set(group.key, group);
+    const seq = group.seq.filter(n => speech(events[n]?.seq === n ? events[n] : events.find(e => e.seq === n)));
+    legacy(group.key, seq.length ? { seq, note: group.note } : { text: `${group.note} (legacy context, not speech)` });
+  }
   let hasThreadBatch = false;
   function reserve(index) {
     if (Number.isSafeInteger(index) && index < Number.MAX_SAFE_INTEGER) state.nextBatch = Math.max(index + 1, state.nextBatch);
@@ -184,25 +206,40 @@ export function collectFocusHistory(events, beforeSeq = Infinity, session) {
     batches.set(layer.key, layer);
     if (layer.threads) hasThreadBatch = true;
     reserve(batches.size);
-    if (/^f[1-9][0-9]*$/u.test(layer.key)) reserve(Number(layer.key.slice(1)));
+    if (/^[fm][1-9][0-9]*$/u.test(layer.key)) reserve(Number(layer.key.slice(1)));
+    if (layer.entries) {
+      for (const entry of layer.entries) recordMemory(state, entry);
+      return;
+    }
     for (const row of layer.threads ?? [layer]) {
       if (layer.threads && !row.context) continue;
       layersByKey.set(row.key, layer.threads ? row : { ...row, id: 'legacy' });
+      legacy(row.key, { text: row.context ?? renderFocusLayerText(row) });
       row.verbatim?.forEach((group, i) => {
         const key = `${row.key}${layer.threads ? ':' : '-v'}${i + 1}`;
-        anchors.set(key, { key, ...group });
+        anchor({ key, ...group });
       });
     }
   }
   function setTodos(todos, threads) {
     currentTodos = todos;
-    if (threads) return updatePending(currentPending, threads);
-    currentPending.clear();
-    if (todos.length) currentPending.set('legacy', todos.map(({ content, known, unknown }) =>
-      [content, known && `Known: ${known}`, unknown && `Unknown: ${unknown}`].filter(Boolean).join('\n')).join('\n'));
+    const previous = new Map(currentPending);
+    if (threads) updatePending(currentPending, threads);
+    else {
+      currentPending.clear();
+      if (todos.length) currentPending.set('legacy', todos.map(({ content, known, unknown }) =>
+        [content, known && `Known: ${known}`, unknown && `Unknown: ${unknown}`].filter(Boolean).join('\n')).join('\n'));
+    }
+    for (const id of new Set([...previous.keys(), ...currentPending.keys()])) {
+      const text = currentPending.get(id);
+      if (text !== previous.get(id)) legacy(`pending:${id}`, text ? { text, pending: true } : null);
+    }
   }
-  function decodeAccount(args) {
-    return args && Object.hasOwn(args, 'threads') ? validateFocusEquateArgs(args, state)
+  function decodeAccount(args, before) {
+    if (args && (Object.hasOwn(args, 'keep') || Object.hasOwn(args, 'remember') || (Object.hasOwn(args, 'images') && Object.keys(args).length === 1))) {
+      return validateFocusEquateArgs(args, state, events, before, turn);
+    }
+    return args && Object.hasOwn(args, 'threads') ? decodeThreads(args, state)
       : decodeLayer(args, batches, currentTodos, anchors);
   }
   const checkpoints = new Map();
@@ -215,6 +252,7 @@ export function collectFocusHistory(events, beforeSeq = Infinity, session) {
     if (ev.seq >= beforeSeq) break;
     const observed = catalog.observe(ev, session);
     const data = ev.data;
+    if (Number.isSafeInteger(data?.turn)) turn = data.turn;
     switch (ev.type) {
       case 'assistant/message': {
         const content = data?.message?.content;
@@ -240,19 +278,20 @@ export function collectFocusHistory(events, beforeSeq = Infinity, session) {
         try {
           const decode = raw => typeof raw === 'string' ? JSON.parse(raw) : raw;
           const args = decode(match.raw ?? match.trace);
-          const layer = decodeAccount(args);
+          const layer = decodeAccount(args, match.seq);
           if (match.traced && match.raw != null && match.trace !== match.raw
-            && !isDeepStrictEqual(layer, decodeAccount(decode(match.trace)))) break;
+            && !isDeepStrictEqual(layer, decodeAccount(decode(match.trace), match.seq))) break;
           verifySources(layer, events, match.seq);
           // Resolve legacy receipts at their original log position, before later collisions.
           if (layer.images) layer.images = catalog.selection(layer.images);
           const recentDialogue = data.meta?.recentDialogue;
-          if (!layer.threads && typeof recentDialogue === 'string' && recentDialogue.length > 0
+          if (!layer.entries && !layer.threads && typeof recentDialogue === 'string' && recentDialogue.length > 0
             && recentDialogue.length <= MAX_RECENT_DIALOGUE_CHARS) layer.recentDialogue = recentDialogue;
           if (data.meta?.imageIds !== undefined && !isDeepStrictEqual(data.meta.imageIds, layer.images)) break;
           currentImages = layer.images ?? currentImages;
           if (Object.hasOwn(layer, 'todos')) setTodos(layer.todos, layer.threads);
-          checkpoints.set(match.seq, { layer, args, currentTodos, currentImages });
+          const recentSeqs = Array.isArray(data.meta?.recentSeqs) ? data.meta.recentSeqs : undefined;
+          checkpoints.set(match.seq, { layer, args, currentTodos, currentImages, recentSeqs });
           remember(layer);
         } catch (error) {
           if (!(error instanceof FocusToolArgsError || error instanceof SyntaxError || error instanceof ImageReferenceError)) throw error;
@@ -262,6 +301,38 @@ export function collectFocusHistory(events, beforeSeq = Infinity, session) {
       case 'user/message': {
         pending = null;
         const source = data?.source;
+        if (source?.kind === FOCUS_SOURCE_KIND && source.layer === 'memory') {
+          try {
+            const prior = batches.get(source.key);
+            const batch = decodeMemorySource(source, state, events, ev.seq, prior);
+            if (!batch) break;
+            const carry = readView(source.carry, state);
+            if (source.carry && !carry) break;
+            if (!prior) {
+              if (batch.images) currentImages = catalog.selection(batch.images);
+              remember(batch);
+            }
+            sources.set(ev.seq, batch);
+            visibleLayers.set(ev.seq, { kind: 'memory', entries: [...(carry?.entries ?? []), ...batch.entries], short: carry?.short ?? [] });
+          } catch (error) {
+            if (!(error instanceof FocusToolArgsError || error instanceof ImageReferenceError)) throw error;
+          }
+          break;
+        }
+        if (source?.kind === FOCUS_SOURCE_KIND && ['memory-view', 'recovery'].includes(source.layer)) {
+          const view = readView(source.view, state);
+          if (!view) break;
+          if (source.layer === 'memory-view') {
+            const from = ev.sourceEventSeqs;
+            if (ev.surfaceOp?.op !== 'replace' || !Array.isArray(from) || !from.length || !from.every(n => visibleLayers.has(n))) break;
+          }
+          visibleLayers.set(ev.seq, { kind: source.layer, ...view });
+          break;
+        }
+        if (!checkpoints.size && source?.kind === FOCUS_SOURCE_KIND && source.layer === 'image-selection' && catalog.matchesUpdate(source.images, observed)) {
+          currentImages = source.images;
+          break;
+        }
         if (source?.kind === FOCUS_SOURCE_KIND && ['pending-state', 'equivalence'].includes(source.layer) && Array.isArray(source.updates)) {
           try {
             for (const update of source.updates) {
@@ -291,7 +362,7 @@ export function collectFocusHistory(events, beforeSeq = Infinity, session) {
             for (const group of parsed) resolveSpeech(events, group.seq, ev.seq, !group.key.includes(':'));
             if (parsed.some(group => anchors.has(group.key) && !isDeepStrictEqual(anchors.get(group.key), group))) break;
             for (const group of parsed) {
-              anchors.set(group.key, group);
+              anchor(group);
               if (group.key.includes(':')) reserve(Number(group.key.split(':')[1]));
               else if (/^f[1-9][0-9]*-v/u.test(group.key)) reserve(Number(group.key.slice(1).split('-')[0]));
             }
@@ -312,7 +383,7 @@ export function collectFocusHistory(events, beforeSeq = Infinity, session) {
               setTodos(batch.todos, batch.threads);
               currentImages = batch.images ?? currentImages;
             }
-            for (const row of batch.threads) for (const key of row.supersedes) retired.add(key);
+            for (const row of batch.threads) for (const key of row.supersedes) retire(key);
             sources.set(ev.seq, batch);
             visibleLayers.set(ev.seq, { kind: 'equivalence', layer: batch });
           } catch (error) {
@@ -347,7 +418,7 @@ export function collectFocusHistory(events, beforeSeq = Infinity, session) {
         }
         if (!prior) remember(layer);
         visibleLayers.set(ev.seq, { kind: 'equivalence', layer });
-        for (const key of layer.supersedes) retired.add(key);
+        for (const key of layer.supersedes) retire(key);
         sources.set(ev.seq, layer);
         break;
       }
@@ -359,15 +430,18 @@ export function collectFocusHistory(events, beforeSeq = Infinity, session) {
   return { ...state, keys: new Set([...layersByKey.keys(), ...anchors.keys()]), visibleLayers, checkpoints, sources, currentTodos, currentImages, catalog };
 }
 
+function readView(view, state) {
+  if (!Array.isArray(view?.keys) || !Array.isArray(view.short) || new Set(view.keys).size !== view.keys.length) return;
+  const entries = view.keys.map(key => state.versions.get(key));
+  if (entries.some(entry => !entry) || view.short.some(key => !view.keys.includes(key))) return;
+  return { entries, short: view.short };
+}
+
 export function createFocusEquateTool({ onDiagnostic = () => {}, services = () => ({}), preflight } = {}) {
   return {
     name: FOCUS_TOOL_NAME,
-    description: [
-      'Replace the conversation since the last fold. Call alone after other tool calls return.',
-      'Write each distinct thread separately. Preserve what was learned, established, and experienced, including what still matters after work ends. Distinguish requests, proposals, decisions, attempts, and verified results.',
-      'Unmentioned threads retain their state. Earlier layers remain unless explicitly superseded.',
-    ].join('\n\n'),
-    parameters: threadParameters,
+    description: memoryDescription,
+    parameters: memoryParameters,
     output: {
       schema: {
         type: 'object',
@@ -376,10 +450,13 @@ export function createFocusEquateTool({ onDiagnostic = () => {}, services = () =
         properties: {
           summary: { type: 'string' }, key: { type: 'string' },
           imageIds: { type: 'array', items: { type: 'string' } },
+          recentSeqs: { type: 'array', items: { type: 'integer' } },
         },
       },
       render: (_args, value) => [{ type: 'text', text: value.summary }],
-      presentationMeta: (_args, value) => value.imageIds ? { imageIds: value.imageIds } : {},
+      presentationMeta: (_args, { imageIds, recentSeqs }) => ({
+        ...(imageIds && { imageIds }), ...(recentSeqs && { recentSeqs }),
+      }),
     },
     async execute(args, exec) {
       const session = exec?.agent?.session;
@@ -399,25 +476,25 @@ export function createFocusEquateTool({ onDiagnostic = () => {}, services = () =
         );
       }
       const history = collectFocusHistory(events, Infinity, session);
-      const layer = validateFocusEquateArgs(args, history);
       const before = siblingCalls[0]?.name === FOCUS_TOOL_NAME ? latest.seq : session?.seq;
-      verifySources(layer, events, before);
+      const layer = validateFocusEquateArgs(args, history, events, before, latest?.data?.turn);
       const runtime = services();
+      let recentSeqs;
       try {
         if (layer.images) layer.images = history.catalog.selection(layer.images);
         const ids = layer.images ?? history.currentImages;
-        await verifySelection(ids, history.catalog, runtime.attachments, exec?.signal);
-        if (session?.surface) preflight?.(session, layer, history, runtime);
+        await verifySelection(ids, history.catalog, runtime.attachments, exec?.signal, layer.images ? { session, llm: runtime.llm } : undefined);
+        if (session?.surface) recentSeqs = preflight?.(session, layer, history, runtime);
       } catch (error) {
         exec?.signal?.throwIfAborted();
         throw new FocusToolArgsError(error.message);
       }
       const { key } = layer;
-      const keys = layer.threads.filter(row => row.context).map(row => row.key);
       return {
         key,
-        summary: keys.length ? `Recorded [${keys.join(', ')}].` : 'Updated pending items.',
+        summary: layer.entries.length ? `Updated ${layer.entries.length} working memory entries.` : 'Updated image selection.',
         ...(layer.images && { imageIds: layer.images }),
+        ...(recentSeqs && { recentSeqs }),
       };
     },
   };

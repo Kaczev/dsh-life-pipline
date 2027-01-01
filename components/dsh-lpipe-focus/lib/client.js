@@ -57,6 +57,7 @@ const FOCUS_STYLE_CSS = [
   `box-shadow:0 0 0 2px color-mix(in srgb, ${COLORS.accent} 16%, transparent);}`,
   '@keyframes lpipe-focus-spin{to{transform:rotate(360deg)}}',
   '.lpipe-focus-spin{animation:lpipe-focus-spin .9s linear infinite}',
+  '@media(prefers-reduced-motion:reduce){.lpipe-focus-spin{animation:none}}',
 ].join('');
 const badge = {
   display: 'inline-flex',
@@ -181,15 +182,13 @@ const actions = { display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap
 const dot = { flex: 'none', width: 6, height: 6, marginTop: 4, borderRadius: 999, background: COLORS.faint };
 
 const FIELDS = Object.freeze([
-  { key: 'idleMinutes', label: '闲置整理时长（默认：60）', unit: '分钟', min: 5, max: 1440, fallback: 60 },
+  { key: 'idleMinutes', label: '最短缓存保护时长（默认：60 分钟）', unit: '分钟', min: 5, max: 1440, fallback: 60, hint: 'idle' },
+  { key: 'comfortTokens', label: '舒适工作窗口（默认：256K）', unit: 'token', min: 0, max: 100_000_000, fallback: 256_000, hint: 'comfort' },
   { key: 'nudgePercent', label: '上下文整理提醒线（默认：70%）', unit: '%', min: 1, max: 98, fallback: 70 },
   { key: 'pressurePercent', label: '上下文紧迫提醒线（默认：85%）', unit: '%', min: 2, max: 99, fallback: 85 },
-  { key: 'targetPercent', label: '大抛弃回落目标（默认：40%）', unit: '%', min: 0.5, max: 97.5, step: 0.5, fallback: 40 },
-  { key: 'nudgeImages', label: '图片整理提醒线（默认：32 张）', unit: '张', min: 1, max: 999, fallback: 32 },
-  { key: 'pressureImages', label: '图片紧迫提醒线（默认：40 张）', unit: '张', min: 2, max: 1000, fallback: 40 },
+  { key: 'targetPercent', label: '大抛弃回落目标（默认：40%）', unit: '%', min: 0.5, max: 97.5, step: 0.5, fallback: 40, hint: 'target' },
+  { key: 'imageLimit', label: '图片整理提醒线（默认：40 张）', unit: '张', min: 1, max: 1000, fallback: 40, hint: 'image' },
 ]);
-
-const THRESHOLDS = [['nudgePercent', 'pressurePercent', '上下文'], ['nudgeImages', 'pressureImages', '图片']];
 
 const SCOPE_LABELS = Object.freeze({ allSessions: '所有顶层对话生效', includeSubagents: '包含子智能体' });
 
@@ -231,9 +230,7 @@ function validateDraft(draft = {}) {
     }
     values[item.key] = parsed;
   }
-  for (const [nudge, pressure, label] of THRESHOLDS) {
-    if (values[nudge] >= values[pressure]) errors[nudge] = `${label}整理提醒线必须低于紧迫提醒线。`;
-  }
+  if (values.nudgePercent >= values.pressurePercent) errors.nudgePercent = '上下文整理提醒线必须低于紧迫提醒线。';
   if (values.targetPercent >= values.nudgePercent) errors.targetPercent = '大抛弃回落目标必须低于上下文整理提醒线。';
   return { values, errors };
 }
@@ -252,7 +249,7 @@ function normalizeConfig(raw) {
     }
     config[item.key] = value;
   }
-  if (config.targetPercent >= config.nudgePercent || THRESHOLDS.some(([nudge, pressure]) => config[nudge] >= config[pressure])) return null;
+  if (config.targetPercent >= config.nudgePercent || config.nudgePercent >= config.pressurePercent) return null;
   return config;
 }
 
@@ -302,7 +299,7 @@ function fieldView(item, form, errors, disabled, onChange) {
   const id = `focus-${item.key}`;
   const rangeId = `${id}-range`;
   const unitId = `${id}-unit`;
-  const hintId = item.key === 'idleMinutes' ? 'focus-idle-hint' : item.key === 'targetPercent' ? 'focus-target-hint' : 'focus-threshold-hint';
+  const hintId = `focus-${item.hint ?? 'threshold'}-hint`;
   const describedBy = `${rangeId} ${unitId} ${hintId}${error ? ' focus-status-text' : ''}`;
   return h(
     'div',
@@ -311,7 +308,7 @@ function fieldView(item, form, errors, disabled, onChange) {
       'div',
       { style: fieldHead },
       h('label', { htmlFor: id, style: fieldName }, item.label),
-      h('span', { id: rangeId, style: fieldRange }, `${item.min}–${item.max}`),
+      h('span', { id: rangeId, style: fieldRange }, item.key === 'comfortTokens' ? '填 0 关闭' : `${item.min}–${item.max}`),
     ),
     h(
       'div',
@@ -352,12 +349,30 @@ function scopeSwitch(key, on, hint, busy, onToggle) {
   );
 }
 
+function protectionView(rows) {
+  if (!Array.isArray(rows) || !rows.length) return null;
+  return h('details', { style: { ...desc, margin: '8px 0 12px' } },
+    h('summary', { style: { cursor: 'pointer', paddingBlock: 4, color: COLORS.text } }, `查看各供应商的保护时长（${rows.length}）`),
+    h('dl', { style: { ...grid, margin: '6px 0 0', gap: '4px 12px' } },
+      rows.map(({ provider, minutes }) => h('div', {
+        key: provider,
+        style: { display: 'flex', justifyContent: 'space-between', gap: 8, borderBottom: `1px solid ${COLORS.border}`, paddingBlock: 4 },
+      },
+      h('dt', { style: { overflowWrap: 'anywhere', minWidth: 0 } }, provider),
+      h('dd', { style: { margin: 0, flex: 'none', fontVariantNumeric: 'tabular-nums', color: COLORS.text } },
+        minutes % 60 === 0 ? `${minutes / 60} 小时` : `${minutes} 分钟`),
+      )),
+    ),
+  );
+}
+
 function FocusForm({
   allSessions,
   includeSubagents,
   scopeSaving,
   form,
   defaults,
+  protection,
   errors,
   saving,
   dirty,
@@ -380,20 +395,28 @@ function FocusForm({
   return h(
     'div',
     null,
-    h('p', { style: desc }, '模型按脉络整理对话，保留关键结论、待续事项、原话和选定的参考图片。'),
+    h('p', { style: desc }, '模型直接保留影响后续回复的内容。其他经历留下名称，需要时再回读原话。'),
     scopeSwitch('allSessions', allSessions, '关闭时仅选中绑定的 LP 主会话；开启时选中所有顶层对话。', scopeBusy, onToggleScope),
     scopeSwitch('includeSubagents', includeSubagents, '仅对所选顶层对话下的子智能体生效。每个子智能体独立整理自己的上下文。', scopeBusy, onToggleScope),
     h('div', { style: { ...grid, alignItems: 'center' } },
       renderField('idleMinutes'),
-      h('div', { id: 'focus-idle-hint', style: { ...scopeHint, color: COLORS.muted } }, '会话闲置满这段时间后，管线在下次请求时只回收已被替代的旧层，不会自动折叠对话。'),
+      h('div', { id: 'focus-idle-hint', style: { ...scopeHint, color: COLORS.muted } }, '根据缓存命中情况，为每个供应商单独调整保护时长。闲置超过这段时间，下次请求前才考虑合并旧记忆。'),
     ),
-    h('p', { id: 'focus-threshold-hint', style: { ...desc, margin: '12px 0 0' } }, '上下文用量按预计触发 DSH 压缩时的 token 数计算百分比。图片按当前可见张数计算。达到紧迫提醒线时，管线会提示模型优先整理。'),
+    protectionView(protection),
+    h('div', { style: { ...grid, alignItems: 'center' } },
+      renderField('comfortTokens'),
+      h('div', { id: 'focus-comfort-hint', style: { ...scopeHint, color: COLORS.muted } }, '舒适窗口和整理提醒线，哪项先到就先提醒。窗口只影响普通提醒，不限制可用空间。'),
+    ),
+    h('p', { id: 'focus-threshold-hint', style: { ...desc, margin: '12px 0 0' } }, '百分比以 DSH 自动压缩预算为准。达到紧迫提醒线时，提示模型先整理再继续。'),
     h('div', { style: grid }, renderField('nudgePercent'), renderField('pressurePercent')),
     h('div', { style: { ...grid, alignItems: 'center' } },
       renderField('targetPercent'),
-      h('div', { id: 'focus-target-hint', style: { ...scopeHint, color: COLORS.muted } }, '达到 DSH 自动压缩线（100%）时，聚焦会尝试回收旧层、收起原话并归档正文。回落目标须低于整理提醒线，按 0.5% 递增。'),
+      h('div', { id: 'focus-target-hint', style: { ...scopeHint, color: COLORS.muted } }, '达到 DSH 自动压缩线（100%）时，先尝试清理旧版本、收起原话和精简目录。目标须低于整理提醒线，按 0.5% 递增。'),
     ),
-    h('div', { style: grid }, renderField('nudgeImages'), renderField('pressureImages')),
+    h('div', { style: { ...grid, alignItems: 'center' } },
+      renderField('imageLimit'),
+      h('div', { id: 'focus-image-hint', style: { ...scopeHint, color: COLORS.muted } }, '按当前可见的图片张数提醒。可以单独整理图片，不折叠文字对话。'),
+    ),
     h(
       'div',
       { style: foot },
@@ -497,6 +520,7 @@ function FocusSettingsPanel({ rpcCall }) {
   const [reloadKey, setReloadKey] = React.useState(0);
   const [defaults, setDefaults] = React.useState(DEFAULT_VALUES);
   const [scopeSaving, setScopeSaving] = React.useState(false);
+  const [protection, setProtection] = React.useState([]);
   const alive = React.useRef(true);
   const generation = React.useRef(0);
 
@@ -529,6 +553,7 @@ function FocusSettingsPanel({ rpcCall }) {
         setCommitted(config);
         setForm(displayValues(config));
         setDefaults(normalizeConfig(reply?.value?.defaults) || DEFAULT_VALUES);
+        setProtection(reply.value.protection);
         setLoading(false);
       })
       .catch((error) => {
@@ -589,6 +614,7 @@ function FocusSettingsPanel({ rpcCall }) {
           return;
         }
         setCommitted(next);
+        setProtection(reply.value.protection);
         setSaved({
           tone: 'success',
           text: `已${next[key] ? '开启' : '关闭'}「${SCOPE_LABELS[key]}」。`,
@@ -643,6 +669,7 @@ function FocusSettingsPanel({ rpcCall }) {
           return;
         }
         setCommitted(next);
+        setProtection(reply.value.protection);
         if (generation.current === gen) {
           setForm(displayValues(next));
         }
@@ -671,7 +698,7 @@ function FocusSettingsPanel({ rpcCall }) {
     h(
       'span',
       { style: { marginLeft: 'auto', fontSize: 10.5, color: COLORS.faint } },
-      committed ? `短期上下文 · ${scopeSummary}` : '短期上下文',
+      committed ? `工作记忆 · ${scopeSummary}` : '工作记忆',
     ),
   );
 
@@ -693,6 +720,7 @@ function FocusSettingsPanel({ rpcCall }) {
             scopeSaving,
             form,
             defaults,
+            protection,
             errors: draft.errors,
             saving,
             dirty,

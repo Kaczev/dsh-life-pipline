@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
-import { FOCUS_SOURCE_KIND, buildFocusLayerMessage, buildPressureMessage, buildSeqNotice, buildTodoMessage, createFocusUserMessage } from './render.mjs';
-import { referenceMessage } from './images.mjs';
-import { estimateBudget, evaluatePressure, measurePressure, resolveStepBudget } from './pressure.mjs';
+import { FOCUS_SOURCE_KIND, buildFocusLayerMessage, buildMemoryMessage, buildPressureMessage, buildSeqNotice, buildTodoMessage, createFocusUserMessage, selectRecent, withContinuity } from './render.mjs';
+import { imageUpdateMessage, planImageSelection, referenceMessage } from './images.mjs';
+import { resolveSpeech, speech } from './sources.mjs';
+import { estimateBudget, estimateUncommitted, evaluatePressure, measurePressure, resolveStepBudget } from './pressure.mjs';
 import { planCollection } from './reclaim.mjs';
 import { historyIndex, recoveryNotice } from './archive.mjs';
 import { FOCUS_TOOL_NAME, collectFocusHistory, readSessionEvents } from './tools.mjs';
@@ -70,14 +71,13 @@ function inspectSurface(surfaceEvents) {
   }
   return { cuts, unmetered };
 }
-export function inspectLayers(session, events = readSessionEvents(session)) {
+export function inspectLayers(session, events = readSessionEvents(session), history) {
   const nodes = [...(session.surface?.nodes ?? [])];
   const surfaceEvents = nodes.map(seq => session.eventAt?.(seq) ?? (events[seq]?.seq === seq ? events[seq] : events.find(ev => ev.seq === seq)));
   // The tag alone cannot establish a boundary: its fields and earlier references must agree with the log.
-  let history;
-  const lastLayerIdx = surfaceEvents.findLastIndex(ev => layerOf(ev) === 'archive' || layerOf(ev) === 'anchors'
-    || sourceOf(ev)?.kind === 'compact-checkpoint' || (layerOf(ev) === 'equivalence'
-    && (history ??= collectFocusHistory(events, Infinity, session)).sources.has(ev.seq)));
+  const lastLayerIdx = surfaceEvents.findLastIndex(ev => layerOf(ev) === 'archive'
+    || sourceOf(ev)?.kind === 'compact-checkpoint' || (['anchors', 'equivalence', 'memory', 'memory-view'].includes(layerOf(ev))
+    && (history ??= collectFocusHistory(events, Infinity, session)).visibleLayers.has(ev.seq)));
   if (lastLayerIdx >= 0) history ??= collectFocusHistory(events, Infinity, session);
   return { nodes, surfaceEvents, history, lastLayerIdx, ...inspectSurface(surfaceEvents) };
 }
@@ -113,6 +113,7 @@ function fixed(ev, independentTools) {
 // DSH may insert section updates when plugins reload. Keep each update at its
 // original authority and position; never replace an unrecognized system node.
 function sectionUpdate(ev) {
+  if (ev?.type === 'developer/message') return true;
   const source = ev?.data?.message?.source;
   return ev?.type === 'system/message' && source?.kind === 'system-prompt'
     && Array.isArray(source.sections) && source.sections.length > 0;
@@ -134,40 +135,96 @@ function splitAtUpdates(evs, cuts, start, end, key) {
   return { covered, start };
 }
 const stateOnly = batch => batch.threads?.every(t => !t.context);
+// Recovery can be delivered after raw messages retained by the host. It is
+// not a cut. Carry its visible state forward without swallowing those messages.
+function carryOver(span, layer, history) {
+  const names = new Set(layer.entries.map(entry => entry.name));
+  const entries = [], short = [];
+  function add(entry, brief) {
+    if (!entry || names.has(entry.name) || history.current.get(entry.name) !== entry) return;
+    names.add(entry.name);
+    entries.push(entry);
+    if (brief) short.push(entry.key);
+  }
+  for (const ev of span) {
+    const kind = layerOf(ev);
+    if (kind === 'recovery') {
+      const view = history.visibleLayers.get(ev.seq);
+      for (const entry of view?.entries ?? []) add(entry, view.short.includes(entry.key));
+    } else if (['outstanding', 'todos', 'pending-state'].includes(kind) || (kind === 'references' && ev.data.source.entries?.length)) {
+      for (const id of history.currentPending.keys()) add(history.current.get(`pending:${id}`));
+    }
+  }
+  return { entries, short };
+}
+
 // Validate against the span BEFORE the call. Including the proposed account in
 // both sides would make even a larger replacement look like a saving.
-export function preflightFold(session, layer, history, { tokenMeter, llm, compaction }) {
+export function preflightFold(session, layer, history, runtime) {
+  const { tokenMeter, llm, compaction } = runtime;
   const events = readSessionEvents(session);
   if (hasActiveCompaction(events)) throw new Error('Wait for compaction to finish.');
-  if (stateOnly(layer)) return;
-  const { surfaceEvents: evs, cuts, lastLayerIdx } = inspectLayers(session, events);
+  const { surfaceEvents: evs, cuts, lastLayerIdx } = inspectLayers(session, events, history);
   const end = evs.findLastIndex(ev => toolCalls(ev).some(c => c.name === FOCUS_TOOL_NAME));
-  if (end < 0 || end <= lastLayerIdx) return;
-  let independent;
-  const protectedNode = ev => fixed(ev, () => (independent ??= hasIndependentToolDefinitions(session)));
-  let start = lastLayerIdx + 1;
-  if (lastLayerIdx < 0) while (start < end && protectedNode(evs[start])) start++;
-  const span = evs.slice(start, end).filter(ev => !sectionUpdate(ev));
-  if (!cuts[start] || !cuts[end] || span.some(protectedNode)) throw new Error('Cannot fold across protected instructions or incomplete tool results.');
-  const next = [buildFocusLayerMessage(layer, Date.now(), events, history.retired), referenceMessage(layer.todos ?? history.currentTodos,
-    layer.images ?? history.currentImages, history.catalog, Date.now())].filter(Boolean);
-  const estimate = msg => tokenMeter?.estimateMessage?.(msg) ?? Math.ceil(charsOfMessage(msg) / 4)
+  if (end <= lastLayerIdx || !cuts[end]) throw new Error('No isolated fold call on the current conversation.');
+  const ids = layer.images ?? history.currentImages;
+  const fallback = msg => tokenMeter?.estimateMessage?.(msg) ?? Math.ceil(charsOfMessage(msg) / 4)
     + (msg.content?.filter?.(b => b.type === 'image').length ?? 0) * 1024;
-  const old = span.reduce((n, ev) => n + estimate(session.deriveEventMessage?.(ev) ?? (ev.type === 'user/message' ? ev.data : ev.data.message)), 0);
-  const { covered } = splitAtUpdates(evs, cuts, start, end, layer.key);
-  const cost = next.reduce((n, msg) => n + estimate(msg), 0) + covered.reduce((n, part) => n + estimate(part.msg), 0);
-  if (cost >= old) throw new Error('This fold would not shrink the conversation. Keep less or continue without folding.');
+  const route = session.requestHeader?.()?.config;
+  const estimate = msg => estimateUncommitted(msg, fallback, llm, route);
   const budget = estimateBudget(session, llm, compaction?.config);
+  if (!layer.entries.length) {
+    const plan = planImageSelection(session, evs.slice(0, end), ids, runtime);
+    if (!plan.inputs.length && !plan.missing.length && ids.length === history.currentImages.length && ids.every((id, i) => id === history.currentImages[i])) {
+      throw new Error('The image selection is already current.');
+    }
+    if (plan.missing.length && Number.isFinite(budget)) {
+      const measured = tokenMeter?.measure?.(session);
+      const target = new Map((plan.inputs[0]?.[1].targets ?? []).map(t => [t.seq, new Set(t.imageIndexes)]));
+      const released = evs.slice(0, end).reduce((sum, ev) => {
+        const dropped = target.get(ev.seq);
+        if (!dropped) return sum;
+        const msg = session.deriveEventMessage(ev);
+        let index = 0;
+        const content = msg.content.filter(b => b.type !== 'image' || !dropped.has(index++));
+        return sum + Math.max(0, estimate(msg) - estimate({ ...msg, content }));
+      }, 0);
+      const added = estimate(imageUpdateMessage(ids, plan.missing, history.catalog));
+      const retained = (measured?.totalTokens ?? 0) - (measured?.nodes?.find(node => node.seq === evs[end].seq)?.tokens ?? 0);
+      if (added > released && retained + added - released >= budget) throw new Error('The selected images exceed the available context budget. Select fewer images.');
+    }
+    return;
+  }
+  let start = lastLayerIdx + 1;
+  if (lastLayerIdx < 0) while (start < end && ['system/message', 'developer/message'].includes(evs[start].type)) start++;
+  const span = evs.slice(start, end).filter(ev => !sectionUpdate(ev));
+  if (!cuts[start] || span.some(ev => ev.type === 'system/message')) throw new Error('Cannot fold across protected instructions or incomplete tool results.');
+  const { missing } = planImageSelection(session, evs.slice(0, start), ids, runtime);
+  const carry = carryOver(span, layer, history);
+  const body = buildMemoryMessage(layer, events, Date.now(), carry);
+  const tail = referenceMessage([], missing, history.catalog, Date.now());
+  const measured = tokenMeter?.measure?.(session);
+  const prices = new Map(measured?.nodes?.map(node => [node.seq, node.tokens]));
+  const old = span.reduce((n, ev) => n + (prices.get(ev.seq) ?? estimate(session.deriveEventMessage?.(ev)
+    ?? (ev.type === 'user/message' ? ev.data : ev.data.message))), 0);
+  const { covered } = splitAtUpdates(evs, cuts, start, end, layer.key);
+  const tailCost = tail ? estimate(tail) : 0;
+  const cost = estimate(body) + tailCost + covered.reduce((n, part) => n + estimate(part.msg), 0);
+  if (cost >= old) throw new Error('This fold would not shrink the conversation. Keep less or continue without folding.');
+  let room = Math.min(4096, Math.floor((old - cost) / 4));
   if (Number.isFinite(budget)) {
-    const measured = tokenMeter?.measure?.(session);
-    const removing = new Set([...span.map(ev => ev.seq), evs[end].seq]);
-    const removed = measured?.nodes?.reduce((n, node) => n + (removing.has(node.seq) ? node.tokens : 0), 0);
-    const retained = removed === undefined ? 0 : Math.max(0, measured.totalTokens - removed);
+    const retained = measured?.nodes ? Math.max(0, measured.totalTokens - old - (prices.get(evs[end].seq) ?? 0)) : 0;
     if (retained + cost >= budget) throw new Error('The replacement exceeds the available context budget. Keep less.');
+    room = Math.min(room, budget - retained - cost - 1);
+  }
+  // Optional evidence must never turn a valid fold into an error or crowd out a chosen quote.
+  if (room > 0) {
+    const seqs = selectRecent(span, layer.entries, rows => !rows.length || estimate(withContinuity(tail, rows)) - tailCost <= room);
+    if (seqs.length) return seqs;
   }
 }
 
-export function foldPendingEquivalences(session, { now = Date.now(), turn = 0, step = 0, onDiagnostic = () => {} } = {}) {
+export function foldPendingEquivalences(session, { now = Date.now(), turn = 0, step = 0, onDiagnostic = () => {}, ...runtime } = {}) {
   const events = readSessionEvents(session);
   if (hasActiveCompaction(events)) return null;
   const inspected = inspectLayers(session, events);
@@ -175,19 +232,23 @@ export function foldPendingEquivalences(session, { now = Date.now(), turn = 0, s
   let independentTools;
   const isFixed = ev => fixed(ev, () => (independentTools ??= hasIndependentToolDefinitions(session)));
   let start = lastLayerIdx + 1;
-  if (lastLayerIdx < 0) while (start < evs.length && isFixed(evs[start])) start++;
+  if (lastLayerIdx < 0) while (start < evs.length && ['system/message', 'developer/message'].includes(evs[start].type)) start++;
   const first = start;
   const matches = [];
   let history = inspected.history;
+  let blocked = false, legacyBlocked = false;
   for (let i = start; i + 1 < evs.length; i++) {
-    if (sectionUpdate(evs[i]) && cuts[i]) continue;
-    if (isFixed(evs[i])) break;
+    if (sectionUpdate(evs[i]) && cuts[i]) {
+      if (evs[i].type === 'developer/message' && isFixed(evs[i])) legacyBlocked = true;
+      continue;
+    }
+    if (isFixed(evs[i])) blocked = true;
     const calls = toolCalls(evs[i]);
     if (calls.length !== 1 || calls[0].name !== FOCUS_TOOL_NAME || !cuts[i] || !cuts[i + 2]) continue;
     if (evs[i + 1]?.type !== 'tool/result' || resultId(evs[i + 1]) !== calls[0].id) continue;
     history ??= collectFocusHistory(events, Infinity, session);
     const checkpoint = history.checkpoints.get(nodes[i]);
-    if (checkpoint) matches.push({ i, ...checkpoint });
+    if (checkpoint && (checkpoint.layer.entries?.length === 0 || (!blocked && (!legacyBlocked || checkpoint.layer.entries)))) matches.push({ i, ...checkpoint });
   }
   if (!matches.length) {
     // An old session can already have a materialized hint. Retire it in place,
@@ -206,9 +267,38 @@ export function foldPendingEquivalences(session, { now = Date.now(), turn = 0, s
   }
   const inputs = [];
   const updates = [];
+  let projection = [];
   for (const match of matches) {
     const { i, layer, currentTodos } = match;
     const end = i + 1;
+    if (layer.entries) {
+      const final = match === matches.at(-1);
+      if (!layer.entries.length) {
+        if (!final && matches.some(m => m.i > i && m.layer.entries?.length)) continue;
+        const plan = final && planImageSelection(session, [...evs.slice(0, first), ...evs.slice(start, i)], match.currentImages, runtime);
+        if (final) projection = plan.inputs;
+        const message = imageUpdateMessage(match.currentImages, final ? plan.missing : [], history.catalog, now);
+        const spoken = speech(evs[i]);
+        inputs.push(replacement(nodes, i, end, spoken ? withContinuity(message, [spoken]) : message));
+        continue;
+      }
+      const span = evs.slice(start, i);
+      const carry = carryOver(span, layer, history);
+      const selected = new Set(match.recentSeqs);
+      const recent = selected.size ? selectRecent(span, layer.entries, rows => rows.every(m => selected.has(m.seq))) : [];
+      const split = splitAtUpdates(evs, cuts, start, i, layer.key);
+      for (const part of split.covered) inputs.push(replacement(nodes, part.start, part.end, part.msg));
+      let tail;
+      if (final) {
+        const plan = planImageSelection(session, evs.slice(0, first), match.currentImages, runtime);
+        projection = plan.inputs;
+        tail = withContinuity(referenceMessage([], plan.missing, history.catalog, now), resolveSpeech(events, recent));
+      }
+      inputs.push(replacement(nodes, split.start, tail ? i : end, buildMemoryMessage(layer, events, now, carry)));
+      if (tail) inputs.push(replacement(nodes, end, end, tail));
+      start = end + 1;
+      continue;
+    }
     const tail = match === matches.at(-1) && referenceMessage(currentTodos, match.currentImages, history.catalog, now);
     if (stateOnly(layer)) {
       // State changes are not a summary of the raw conversation. Consume only
@@ -243,23 +333,25 @@ export function foldPendingEquivalences(session, { now = Date.now(), turn = 0, s
     if (tail) inputs.push(replacement(nodes, end, end, tail));
     start = end + 1;
   }
-  session.append(inputs);
-  const beforeChars = evs.slice(first, start).reduce((n, ev) => n + (sectionUpdate(ev) ? 0 : charsOfSurfaceEvent(ev)), 0);
+  session.append([...projection, ...inputs]);
+  const shadowed = new Set(inputs.flatMap(([, , opts]) => opts.sourceEventSeqs));
+  const beforeChars = evs.reduce((n, ev) => n + (shadowed.has(ev.seq) ? charsOfSurfaceEvent(ev) : 0), 0);
   const afterChars = inputs.reduce((n, [type, data]) => n + charsOfSurfaceEvent({ type, data }), 0);
   onDiagnostic({
     event: 'folded', sessionId: session.id, turn, step,
     keys: matches.map(m => m.layer.key), equateArgs: matches.map(m => m.args),
-    replacedRange: { startSeq: nodes[first], endSeq: nodes[start - 1] }, beforeChars, afterChars,
+    replacedRange: { startSeq: inputs[0][2].surfaceOp.startSeq, endSeq: inputs.at(-1)[2].surfaceOp.endSeq }, beforeChars, afterChars,
   });
   return { beforeChars, afterChars };
 }
-export function compactEquivalencesIfNeeded(session, config, { incomingMessages = [], now = Date.now(), onDiagnostic = () => {}, tokenMeter, llm, budget, header } = {}) {
+export function compactEquivalencesIfNeeded(session, config, { incomingMessages = [], now = Date.now(), onDiagnostic = () => {}, tokenMeter, llm, budget, header, cache } = {}) {
   const events = readSessionEvents(session);
   if (hasActiveCompaction(events)) return null;
   const { nodes, surfaceEvents: evs, history } = inspectLayers(session, events);
   if (!history?.visibleLayers.size) return null;
   const last = lastModelInteractionTime(events);
-  const idle = last !== null && now - last >= config.idleMinutes * 60_000;
+  const minutes = cache?.minutes(header?.config?.provider ?? session.requestHeader?.()?.config?.provider, config.idleMinutes) ?? config.idleMinutes;
+  const idle = last !== null && now - last >= minutes * 60_000;
   const stats = measurePressure({ session, incoming: incomingMessages, evs, config, tokenMeter, llm, budget, header });
   if (!idle && stats.tokens < stats.budget) return null;
   const plan = planCollection({ ...stats, evs, events, history, idle, config, meter: tokenMeter,
@@ -280,8 +372,8 @@ export function createPreStepHandler({ loadConfig, allowed, services = () => ({}
     let config;
     try { config = loadConfig(); } catch (error) { report('config-error', error); return next(); }
     const time = now();
-    try { foldPendingEquivalences(session, { now: time, turn, step, onDiagnostic }); } catch (error) { report('fold-error', error); }
     const runtime = services();
+    try { foldPendingEquivalences(session, { ...runtime, now: time, turn, step, onDiagnostic }); } catch (error) { report('fold-error', error); }
     let route;
     try {
       route = await resolveStepBudget({ ...runtime, agent, modelSelection: payload.modelSelection, signal, onDiagnostic });
@@ -294,7 +386,7 @@ export function createPreStepHandler({ loadConfig, allowed, services = () => ({}
     let incoming = decision.messages ?? [];
     try {
       if (hasActiveCompaction(events)) return decision;
-      const recovery = recoveryNotice(events, evs, incoming, session);
+      const recovery = recoveryNotice(events, evs, incoming, session, { ...runtime, ...route });
       if (recovery) incoming = [...incoming, ...recovery];
       const notice = buildSeqNotice(events, nodes, incoming);
       if (notice) incoming = [...incoming, notice];

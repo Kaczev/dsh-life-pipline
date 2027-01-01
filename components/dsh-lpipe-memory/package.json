@@ -14,7 +14,7 @@
     "./icon": "./assets/icon.png"
   },
   "dependencies": {
-    "dsh-life-core": "^0.1.4"
+    "dsh-life-core": "^0.1.6"
   },
   "engines": { "dsh": ">=0.3.0-rc.1" },
   "scripts": {

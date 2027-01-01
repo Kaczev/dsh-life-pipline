@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { FOCUS_SYSTEM_PROMPT } from '../src/prompt.mjs';
+import { createRecallTool } from '../src/recall.mjs';
+import { validateFocusEquateArgs } from '../src/threads.mjs';
 import { buildFocusLayerMessage, buildTodoMessage } from '../src/render.mjs';
-import { collectFocusHistory, createFocusEquateTool, validateFocusEquateArgs, validateLegacyArgs } from '../src/tools.mjs';
+import { collectFocusHistory, createFocusEquateTool, validateLegacyArgs } from '../src/tools.mjs';
 
 const point = content => [{ content }];
 const legacy = key => ({ key, supersedes: [], conclusions: point(`Verified ${key}.`) });
@@ -15,34 +17,26 @@ const receipt = (seq, id, overrides = {}) => ({ seq, type: 'tool/result', data: 
 const trace = (seq, id, args) => ({ seq, type: 'tool/call', data: { turn: 1, step: 2,
   callId: id, name: 'focus_equate', arguments: JSON.stringify(args) } });
 
-test('one layer per distinct thread; old contracts are replay-only', async () => {
+test('only named memories and images are public; legacy contracts are replay-only', async () => {
   const tool = createFocusEquateTool();
-  assert.match(FOCUS_SYSTEM_PROMPT, /substantial history .*context or image pressure reminder/);
-  assert.match(FOCUS_SYSTEM_PROMPT, /At critical pressure, fold before continuing other work/);
-  assert.match(FOCUS_SYSTEM_PROMPT, /A topic change does not end a thread/);
-  assert.match(FOCUS_SYSTEM_PROMPT, /source event seqs/);
-  assert.match(tool.description, /each distinct thread separately/);
-  assert.match(tool.description, /learned, established, and experienced/);
-  assert.match(tool.description, /after work ends/);
-  assert.match(tool.description, /requests, proposals, decisions, attempts, and verified results/);
-  const row = tool.parameters.properties.threads.items;
-  assert.match(row.properties.context.description, /reasoning, constraints, outcomes, and their scope/);
-  assert.match(row.properties.pending.description, /paused or conditional/);
-  assert.deepEqual(row.properties.pending.type, ['string', 'null']);
-  assert.equal(row.additionalProperties, false);
+  assert.match(FOCUS_SYSTEM_PROMPT, /Some things must influence you without a reminder/);
+  assert.match(FOCUS_SYSTEM_PROMPT, /At critical\s+context pressure, fold before continuing other work/);
+  assert.match(FOCUS_SYSTEM_PROMPT, /A change of topic does not end a commitment/);
+  assert.match(FOCUS_SYSTEM_PROMPT, /original experience rather than filling gaps/);
+  assert.match(tool.description, /Name independently changing memories separately/);
+  assert.match(tool.description, /Preserve uncertainty, scope, and conditions/);
+  assert.doesNotMatch(tool.description, /threads|supersedes|pending|for example/i);
   assert.ok(!Object.hasOwn(tool.output.schema.properties, 'recentDialogue'));
-  assert.deepEqual(tool.parameters.required, ['threads']);
+  assert.equal(tool.parameters.required, undefined);
   assert.equal(tool.parameters.additionalProperties, false);
-  assert.deepEqual(Object.keys(tool.parameters.properties), ['threads', 'images']);
+  assert.deepEqual(Object.keys(tool.parameters.properties), ['keep', 'remember', 'images']);
   const entry = { id: 'task-1', context: 'Done.' };
-  assert.equal((await tool.execute({ threads: [entry] })).summary, 'Recorded [task-1:1].');
-  for (const args of [legacy('old'), { context: 'Done.', outstanding: [] }, { threads: [] }, { threads: [entry, entry] },
+  assert.equal((await tool.execute({ keep: { '独立的记忆 🌱': 'Done.' } })).key, 'm1');
+  for (const args of [legacy('old'), { context: 'Done.', outstanding: [] }, { threads: [] }, { threads: [entry] },
+    {}, { keep: {}, remember: {} }, { keep: [] }, { remember: { a: false } }, { keep: { a: true } }, { remember: { a: null } },
+    { keep: { '': 'Bad' } }, { keep: { a: ' ' } }, { keep: { a: 'Updated' }, remember: { a: true } },
     { threads: [{ id: 'task', pending: 'New.' }] }, { threads: [entry], supersedes: [] }]) {
     await assert.rejects(tool.execute(args), { code: 'INVALID_ARGS' });
-  }
-  for (const extra of [{ id: 'A' }, { id: 'a:b' }, { id: 'a--b' }, { pending: '' }, { pending: false }, { context: ' ' },
-    { verbatim: [{ note: 'string', seq: ['1'] }] }, { open: true }, { name: 'A' }, { key: 'task-1:2' }]) {
-    await assert.rejects(tool.execute({ threads: [{ ...entry, ...extra }] }), { code: 'INVALID_ARGS' });
   }
   assert.deepEqual([...collectFocusHistory([call(0, 'old', { context: 'Old call.' }), receipt(1, 'old')]).keys], ['f1']);
 });
@@ -82,7 +76,7 @@ test('legacy receipt and retired excerpt both preserve the original fold boundar
 
 test('failed calls cannot clear requests or reserve IDs; successful receipts reserve unmaterialized layers', async () => {
   const events = [stored(0, legacy('f2')), user(1, buildTodoMessage(point('Write the review.')).source)];
-  const execute = args => createFocusEquateTool().execute(args, { agent: { session: { events } } });
+  const execute = async args => validateFocusEquateArgs(args, collectFocusHistory(events));
   const clear = { context: 'Reviewed.', outstanding: [] };
   events.push(call(2, 'bad', clear), receipt(3, 'bad', { error: { code: 'INVALID_ARGS' } }));
   assert.deepEqual(collectFocusHistory(events).currentTodos, point('Write the review.'));
@@ -203,6 +197,18 @@ test('cross-thread split and merge retire exact bodies only upon materialization
   assert.equal(h.currentPending.size, 0);
   assert.deepEqual([...h.retired], ['physics:1', 'modern:2', 'relativity:2', 'physics:1:1']);
   assert.deepEqual([...h.layersByKey.keys()], ['physics:1', 'modern:2', 'relativity:2', 'combined:3']);
+});
+
+test('an explicit historical layer read shows its superseded text without restoring old state', async () => {
+  const events = [];
+  appendBatch(events, { id: 'plan', context: 'Earlier proposal.', pending: 'Draft it.' });
+  appendBatch(events, { id: 'plan', context: 'Proposal withdrawn.', pending: null, supersedes: ['plan:1'] });
+  const read = args => createRecallTool().execute(args, { agent: { session: { events } } });
+  const earlier = await read({ memory: ['plan:1', 'plan:2'] });
+  assert.match(earlier.text, /plan:1.*historical, retired[\s\S]+Earlier proposal\.[\s\S]+Proposal withdrawn\./);
+  assert.doesNotMatch(earlier.text, /Draft it/);
+  assert.doesNotMatch((await read({ memory: 'plan:2' })).text, /Earlier proposal/);
+  assert.equal(collectFocusHistory(events).currentPending.size, 0);
 });
 
 test('invalid references or a corrupted projected batch cannot partially commit state', () => {

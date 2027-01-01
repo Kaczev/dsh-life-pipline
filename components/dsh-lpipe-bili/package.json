@@ -27,7 +27,7 @@
     "THIRD-PARTY-NOTICES.md"
   ],
   "dependencies": {
-    "dsh-life-core": "^0.1.4",
+    "dsh-life-core": "^0.1.6",
     "qrcode": "1.5.4"
   },
   "scripts": {

@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { estimateBudget, evaluatePressure, measurePressure, resolveStepBudget } from '../src/pressure.mjs';
 import { FOCUS_SOURCE_KIND } from '../src/render.mjs';
+import { DEFAULT_CONFIG as config } from '../src/config.mjs';
 
-const config = { nudgePercent: 70, pressurePercent: 85, nudgeImages: 32, pressureImages: 40 };
 const focus = (layer, data = {}) => ({ kind: FOCUS_SOURCE_KIND, layer, ...data });
 const pictures = n => Array.from({ length: n }, () => ({ type: 'image' }));
 const user = (n, source = { kind: 'user' }) => ({ role: 'user', source, content: pictures(n) });
@@ -103,7 +103,8 @@ test('model lookup failure may reuse matching capacity but not stale switch capa
     { budget: 900_000, header: agent.session.requestHeader() });
   const step = await resolveStepBudget({ ...ctx, modelSelection: targetRoute });
   assert.equal(step.budget, Infinity);
-  assert.equal(evaluatePressure(options(950_000, undefined, { ...step, session: agent.session })), null);
+  assert.equal(evaluatePressure(options(950_000, undefined, { ...step, session: agent.session })).level, 'elevated', 'only comfort window applies');
+  assert.equal(evaluatePressure(options(950_000, undefined, { ...step, session: agent.session, config: { ...config, comfortTokens: 0 } })), null);
   assert.equal(logs[0].event, 'model-budget-error');
   assert.equal((await resolveStepBudget({ agent: { session: {} } })).budget, Infinity);
   const controller = new AbortController();
@@ -125,6 +126,20 @@ test('actual provider pressure, not character volume, controls the two levels', 
   assert.equal(measurePressure(args).tokens, 32_000);
 });
 
+test('the optional decimal comfort window only caps the normal reminder, not critical or recovery budgets', () => {
+  const pressure = (tokens, comfortTokens = 256_000) => evaluatePressure(options(tokens, undefined,
+    { budget: 900_000, config: { ...config, comfortTokens } }));
+  assert.equal(pressure(255_999), null);
+  assert.equal(pressure(256_000).level, 'elevated');
+  assert.equal(pressure(256_000).budget, 900_000);
+  assert.equal(pressure(764_999).level, 'elevated');
+  assert.equal(pressure(765_000).level, 'critical');
+  assert.equal(pressure(629_999, 0), null);
+  assert.equal(pressure(630_000, 0).level, 'elevated');
+  assert.equal(pressure(630_000, 640_000).level, 'elevated');
+  assert.equal(pressure(765_000, 0).level, 'critical');
+});
+
 test('visible images include tool and incoming pictures but exclude projected and pre-marked omissions', () => {
   const args = options(0, [], { incoming: [user(2)] });
   const raw = { role: 'tool', content: pictures(50) };
@@ -132,19 +147,46 @@ test('visible images include tool and incoming pictures but exclude projected an
   args.evs.push(tool);
   args.session.deriveEventMessage = ev => {
     assert.equal(ev, tool);
-    return { ...raw, content: raw.content.map((b, i) => ({ ...b, offloaded: i < 20 })) };
+    return { ...raw, content: raw.content.map((b, i) => ({ ...b, offloaded: i < 12 })) };
   };
-  assert.deepEqual(evaluatePressure(args), { level: 'elevated', reason: 'image', imageCount: 32, budget: 40_000, tokens: 0 });
+  assert.deepEqual(evaluatePressure(args), { level: 'elevated', reason: 'image', imageCount: 40, budget: 40_000, tokens: 0 });
   assert.equal(raw.content[0].offloaded, undefined);
   args.incoming[0].content[1].offloaded = true;
   assert.equal(evaluatePressure(args), null);
 });
 
+test('only uncommitted images need route pricing; count actual images independently from the text projection', () => {
+  const incoming = user(2);
+  incoming.content[1].offloaded = true;
+  incoming.content.push({ type: 'text', text: 'abc' });
+  const calls = [];
+  const llm = { imageRequestPricing(provider, model) {
+    assert.deepEqual({ provider, model }, targetRoute);
+    return { priceImages(images) {
+      calls.push(images.length);
+      return images.map(b => ({ visualTokens: b.offloaded ? 0 : 1500, text: 'img' }));
+    } };
+  } };
+  const args = options(27_000, [user(2)], { incoming: [incoming], llm, header: { config: targetRoute } });
+  args.tokenMeter.measure = () => ({ totalTokens: 27_000, nodes: [{ seq: 0, tokens: 3000 }] });
+  assert.deepEqual(measurePressure(args), { tokens: 28_509, budget: 40_000, imageCount: 3, level: 'elevated', reason: 'context' });
+  assert.deepEqual(calls, [2]);
+  assert.equal(incoming.content[0].type, 'image');
+  for (const priceImages of [() => [], () => { throw Error('gone'); }, () => [null, null]]) {
+    llm.imageRequestPricing = () => ({ priceImages });
+    assert.equal(measurePressure(args).tokens, 27_003);
+  }
+});
+
 test('image and context signals coalesce at the highest attained level', () => {
-  assert.equal(evaluatePressure(options(28_000, [user(32)])).reason, 'both');
+  assert.equal(evaluatePressure(options(0, [user(39)])), null);
+  assert.equal(evaluatePressure(options(28_000, [user(32)])).reason, 'context');
   assert.equal(evaluatePressure(options(34_000, [user(32)])).reason, 'context');
-  assert.equal(evaluatePressure(options(28_000, [user(40)])).reason, 'image');
+  assert.equal(evaluatePressure(options(28_000, [user(40)])).reason, 'both');
   assert.equal(evaluatePressure(options(34_000, [user(40)])).reason, 'both');
+  assert.equal(evaluatePressure(options(34_000, [user(40)])).level, 'critical');
+  assert.equal(evaluatePressure(options(0, [user(48)])).level, 'elevated');
+  assert.equal(evaluatePressure(options(0, [user(8)], { config: { ...config, imageLimit: 8 } })).reason, 'image');
 });
 
 test('image pressure survives missing capacity or meter failure, and receipts stay JSON safe', () => {
@@ -175,46 +217,60 @@ test('incoming, replayed and historical reminders suppress duplication but allow
   assert.equal(evaluatePressure(options(40_000, history)), null);
 });
 
-test('legacy character pressure upgrades without consuming either token or image retry budgets', () => {
+test('legacy character pressure can escalate once without suppressing the independent image reminder', () => {
   const legacy = user(0, focus('pressure', { form: 'notice', summary: '聚焦 · 上下文空间提醒' }));
   assert.equal(evaluatePressure(options(28_000, [text(500), legacy])), null);
-  for (const [work, tokens, reason] of [[text(500), 34_000, 'context'], [user(40), 0, 'image']]) {
-    const history = [work, legacy];
-    const critical = evaluatePressure(options(tokens, history));
-    assert.equal(critical.level, 'critical');
-    assert.equal(critical.reason, reason);
-    history.push(warn(critical));
-    assert.equal(evaluatePressure(options(tokens, history)), null);
-    history.push(user(4));
-    const retry = evaluatePressure(options(tokens + 2000, history));
-    assert.equal(retry.level, 'critical');
-    history.push(warn(retry), user(4));
-    assert.equal(evaluatePressure(options(tokens + 4000, history)), null);
-  }
+  const history = [text(500), legacy];
+  const critical = evaluatePressure(options(34_000, history));
+  assert.equal(critical.level, 'critical');
+  assert.equal(critical.reason, 'context');
+  history.push(warn(critical));
+  assert.equal(evaluatePressure(options(34_000, history)), null);
+  history.push(user(40));
+  const image = evaluatePressure(options(35_000, history));
+  assert.equal(image.level, 'elevated');
+  assert.equal(image.reason, 'image');
+  history.push(warn(image));
+  const retry = evaluatePressure(options(36_000, history));
+  assert.equal(retry.level, 'critical');
+  assert.equal(retry.reason, 'context');
+  history.push(warn(retry), user(4));
+  assert.equal(evaluatePressure(options(38_000, history)), null);
 });
 
-test('image growth can independently trigger a single critical retry', () => {
+test('image and text nudges each fire once and an image-only change resets only image pacing', () => {
   const history = [user(40)];
-  history.push(warn(evaluatePressure(options(0, history))), user(3));
+  history.push(warn(evaluatePressure(options(0, history))), user(8));
   assert.equal(evaluatePressure(options(10_000, history)), null);
+  history.push(text(100));
+  const textWarning = evaluatePressure(options(28_000, history));
+  assert.equal(textWarning.reason, 'context');
+  history.push(warn(textWarning), user(40, focus('image-selection')));
+  assert.equal(evaluatePressure(options(28_000, history)), null);
   history.push(user(1));
-  const retry = evaluatePressure(options(10_000, history));
-  assert.equal(retry.imageCount, 44);
-  history.push(warn(retry), user(10));
-  assert.equal(evaluatePressure(options(10_000, history)), null);
+  const image = evaluatePressure(options(28_000, history));
+  assert.equal(image.reason, 'image');
+  history.push(warn(image));
+  assert.equal(evaluatePressure(options(34_000, history)).reason, 'context');
 });
 
-test('cleanup sees full pressure while new folds ignore fixed references, notices and tiny post-fold tails', () => {
-  const history = [text(5000), user(0, focus('equivalence')), user(40, focus('references')),
+test('a retained-heavy prefix gets one non-fold notice until enough genuine work arrives', () => {
+  const history = [text(5000), user(0, focus('memory')), user(40, focus('references')), user(0, focus('continuity')),
     user(0, focus('image-ids')), user(0, focus('outstanding')), user(0, { kind: 'time-context' })];
   const state = { lastLayerIdx: 1 };
   assert.deepEqual(measurePressure(options(35_000, history, state)),
     { tokens: 35_000, budget: 40_000, imageCount: 40, level: 'critical', reason: 'both' });
+  assert.equal(evaluatePressure(options(30_000, history, state)), null);
+  const retained = evaluatePressure(options(35_000, history, state));
+  assert.equal(retained.reason, 'context');
+  assert.equal(retained.retained, true);
+  history.push(warn(retained));
   assert.equal(evaluatePressure(options(35_000, history, state)), null);
   history.push(text(399));
   assert.equal(evaluatePressure(options(35_000, history, state)), null);
   history.push(text(1));
   assert.equal(evaluatePressure(options(35_000, history, state)).reason, 'context');
+  assert.equal(evaluatePressure(options(35_000, history, state)).retained, undefined);
   assert.equal(evaluatePressure(options(0, history, state)), null);
   history.push(user(1));
   assert.equal(evaluatePressure(options(0, history, state)).reason, 'image');

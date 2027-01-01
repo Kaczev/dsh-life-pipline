@@ -30,11 +30,11 @@ test('focusRoot follows DSH_HOME and missing file returns pressure defaults with
       allSessions: false,
       includeSubagents: true,
       idleMinutes: 60,
+      comfortTokens: 256_000,
       nudgePercent: 70,
       pressurePercent: 85,
       targetPercent: 40,
-      nudgeImages: 32,
-      pressureImages: 40,
+      imageLimit: 40,
     });
     assert.equal(existsSync(root), false, 'missing config must not create empty directory');
   } finally {
@@ -61,6 +61,13 @@ test('normalize validates integer bounds and cross-field constraints', () => {
     { idleMinutes: 4 },
     { idleMinutes: 1441 },
     { idleMinutes: 60.5 },
+    { comfortTokens: -1 },
+    { comfortTokens: 100_000_001 },
+    { comfortTokens: 1.1 },
+    { comfortTokens: '256K' },
+    { imageLimit: 0 },
+    { imageLimit: 1001 },
+    { imageLimit: 1.5 },
     { nudgePercent: 0 },
     { pressurePercent: 100 },
     { targetPercent: 0 },
@@ -80,6 +87,23 @@ test('normalize validates integer bounds and cross-field constraints', () => {
     { pressureImages: 31 },
   ]) {
     assert.throws(() => normalize(bad), FocusConfigError);
+  }
+});
+
+test('old image lines migrate without rewriting a file on read or accepting legacy API patches', t => {
+  const root = makeTempDir();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const file = configFile(root);
+  for (const [nudgeImages, pressureImages, imageLimit] of [[32, 40, 40], [20, 40, 20], [32, 45, 45], [9, 15, 15]]) {
+    const old = { nudgeImages, pressureImages, idleMinutes: 100, custom: 'extension' };
+    writeFileSync(file, JSON.stringify(old));
+    assert.deepEqual(loadConfig(root), { ...DEFAULT_CONFIG, idleMinutes: 100, imageLimit });
+    assert.throws(() => saveConfig({ nudgeImages: 18 }, root), { code: 'focus/bad-request' });
+    assert.throws(() => saveConfig({ pressureImages: 48 }, root), { code: 'focus/bad-request' });
+    assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), old);
+    const next = saveConfig({ comfortTokens: 0 }, root);
+    assert.deepEqual(next, { ...DEFAULT_CONFIG, idleMinutes: 100, imageLimit, comfortTokens: 0 });
+    assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), { ...next, custom: 'extension' });
   }
 });
 
@@ -128,7 +152,7 @@ test('old character limits are ignored without disk writes and retired on the fi
     const old = JSON.stringify({ ...scope, compactChars: 600000, nudgeChars: 400000, maxConclusionChars: 64000, customExtension });
     writeFileSync(file, old);
     assert.deepEqual(loadConfig(root), { ...DEFAULT_CONFIG, ...scope });
-    assert.deepEqual(normalize({ nudgeChars: 'broken', compactChars: null, nudgeImages: 25 }), { ...DEFAULT_CONFIG, nudgeImages: 25 });
+    assert.deepEqual(normalize({ nudgeChars: 'broken', compactChars: null, nudgeImages: 25 }), { ...DEFAULT_CONFIG, imageLimit: 25 });
     for (const key of ['compactChars', 'nudgeChars', 'maxConclusionChars']) {
       assert.throws(() => saveConfig({ [key]: 32000, idleMinutes: 45 }, root), FocusConfigError);
     }
@@ -182,7 +206,7 @@ test('saveConfig supports partial updates, validates cross-field relations again
     const file = configFile(root);
     writeFileSync(file, JSON.stringify({ idleMinutes: 90, customExtension: { keep: true } }, null, 2));
 
-    const limits = { nudgePercent: 65, pressurePercent: 80, nudgeImages: 20, pressureImages: 30 };
+    const limits = { nudgePercent: 65, pressurePercent: 80, comfortTokens: 192_000, imageLimit: 30 };
     const saved = saveConfig(limits, root);
     assert.deepEqual(saved, {
       allSessions: false,
@@ -201,7 +225,7 @@ test('saveConfig supports partial updates, validates cross-field relations again
 
     const rawOnDisk = JSON.parse(readFileSync(file, 'utf8'));
     assert.deepEqual(rawOnDisk.customExtension, { keep: true });
-    assert.equal(rawOnDisk.pressureImages, 30);
+    assert.equal(rawOnDisk.imageLimit, 30);
     for (const patch of [{ pressurePercent: 65 }, { nudgePercent: 81 }, { pressureImages: 19 }, { nudgeImages: 30 }]) {
       assert.throws(() => saveConfig(patch, root), { code: 'focus/bad-request' });
     }

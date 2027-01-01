@@ -7,7 +7,8 @@ import { createFocusRpcHandler, registerFocusRpc } from './rpc.mjs';
 import { FOCUS_PROMPT_ORDER, FOCUS_PROMPT_SECTION_NAME, FOCUS_SYSTEM_PROMPT } from './prompt.mjs';
 import { createFocusEquateTool, FOCUS_TOOL_NAME } from './tools.mjs';
 import { READ_TOOL_NAME } from './sources.mjs';
-import { createArchiveReadTool } from './archive.mjs';
+import { createRecallTool } from './recall.mjs';
+import { createCacheProtection } from './cache.mjs';
 import { createPreStepHandler, preflightFold } from './surface.mjs';
 
 export const name = 'dsh-lpipe-focus';
@@ -78,7 +79,10 @@ export function apply(ctx, options = {}, internals = {}) {
 
   writeDiagnostic({ event: 'loaded', root });
 
+  const cache = createCacheProtection(ctx, { root, allowed: focusEnabled, loadConfig: () => loadConfig(root), onDiagnostic: writeDiagnostic });
   const services = () => ({
+    cache,
+    sessions: ctx.get?.('sessions'),
     tokenMeter: ctx.get?.('tokenMeter'),
     attachments: ctx.get?.('attachments'),
     llm: ctx.get?.('llm'),
@@ -101,7 +105,7 @@ export function apply(ctx, options = {}, internals = {}) {
       toolRegistrar = registrar;
       try {
         registerFocusTool(registrar, tool, allowed);
-        registerFocusTool(registrar, createArchiveReadTool(), allowed);
+        registerFocusTool(registrar, createRecallTool(), allowed);
       } catch (error) {
         if (toolRegistrar === registrar) toolRegistrar = undefined;
         registrar.dispose();
@@ -123,6 +127,7 @@ export function apply(ctx, options = {}, internals = {}) {
 
   ctx.inject(['connection'], (connectionCtx) => {
     const handle = createFocusRpcHandler({
+      cache,
       load: () => loadConfig(root),
       save: (patch) => saveConfig(patch, root),
       onScopeChanged: () => toolRegistrar?.refresh(),

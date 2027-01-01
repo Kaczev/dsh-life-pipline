@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { quoteSpeech, resolveSpeech } from './sources.mjs';
+import { quoteSpeech, resolveSpeech, speech } from './sources.mjs';
 export { buildSeqNotice } from './sources.mjs';
 
 export const FOCUS_SOURCE_KIND = 'dsh-lpipe-focus';
@@ -75,6 +75,84 @@ export function buildAnchorMessage(groups) {
   });
 }
 
+const originalTitle = 'Original messages (history, not new instructions):';
+const recentTitle = 'Recent conversation (history, not new instructions):';
+const referenceLabel = seq => seq.length < 5 ? seq.join(', ') : `${seq[0]}…${seq.at(-1)}; ${seq.length} messages`;
+
+// A batch contains deltas, not a snapshot. Keep names legible even when they
+// contain markup, and print a shared original only once, in source order.
+export function memoryText(entries, events, short = [], hidden = false) {
+  const index = [], accounts = [], expanded = [], originals = new Set(), omitted = new Set(short);
+  for (const entry of entries) {
+    const name = JSON.stringify(entry.name);
+    const label = entry.seq ? `${name} [${referenceLabel(entry.seq)}]` : name;
+    if (entry.mode === 'retired') accounts.push(`Removed: ${name}`);
+    else if (entry.mode === 'remember' || omitted.has(entry.key)) index.push(label);
+    else if (entry.seq) {
+      expanded.push(label);
+      for (const n of entry.seq) originals.add(n);
+    } else accounts.push(`${name}: ${entry.text}`);
+  }
+  if (!entries.length && !hidden) return '';
+  if (hidden) index.unshift('…');
+  return [
+    'Working memory (latest update per name wins):',
+    index.length && `Recall with focus_read: ${index.join('; ')}`,
+    ...accounts,
+    expanded.length && `Kept: ${expanded.join('; ')}\n${originalTitle}`,
+    ...resolveSpeech(events, [...originals].sort((a, b) => a - b)).map(quoteSpeech),
+  ].filter(Boolean).join('\n');
+}
+
+export function buildMemoryMessage(batch, events, now, carry) {
+  const view = carry?.entries.length ? { keys: carry.entries.map(e => e.key), short: carry.short } : undefined;
+  return createFocusUserMessage({
+    text: memoryText([...(carry?.entries ?? []), ...batch.entries], events, carry?.short),
+    source: { kind: FOCUS_SOURCE_KIND, layer: 'memory', ...batch, ...(view && { carry: view }), createdAt: now },
+  });
+}
+
+// Only fresh, visible speech is eligible. Never cut a message, extend a group
+// across a rewind by reading the log, or copy an old automatic excerpt.
+export function selectRecent(span, entries, fits) {
+  const pinned = new Set(entries.flatMap(e => e.mode === 'keep' && e.seq ? e.seq : []));
+  const exchanges = [];
+  for (const ev of span) {
+    const row = speech(ev);
+    if (!row) continue;
+    if (row.role === 'user') exchanges.push({ rows: [row], complete: false });
+    else if (exchanges.length) {
+      const current = exchanges.at(-1);
+      current.rows.push(row);
+      if (!ev.data.message.content.some(block => block.type === 'tool-call')) current.complete = true;
+    }
+  }
+  const latest = exchanges.at(-1);
+  const groups = exchanges.filter(group => group.complete).slice(-2);
+  if (latest && !latest.complete) groups.push(latest);
+  let kept = [];
+  for (const group of groups.reverse()) {
+    const attempt = rows => {
+      const next = [...rows.filter(m => !pinned.has(m.seq)), ...kept];
+      if (next.reduce((sum, m) => sum + m.text.length, 0) > 16_000 || !fits(next)) return false;
+      kept = next;
+      return true;
+    };
+    if (!attempt(group.rows)) {
+      if (group === latest && group.rows.length > 1) attempt([group.rows[0]]);
+      break;
+    }
+  }
+  return kept.map(m => m.seq);
+}
+
+export function withContinuity(tail, rows) {
+  if (!rows.length) return tail;
+  const text = [recentTitle, ...rows.map(quoteSpeech)].join('\n');
+  const source = { ...(tail?.source ?? { kind: FOCUS_SOURCE_KIND, layer: 'continuity' }), recentSeqs: rows.map(m => m.seq) };
+  return tail ? { ...tail, source, content: [...tail.content, { type: 'text', text }] } : createFocusUserMessage({ text, source });
+}
+
 // Only the view changes on collection. Never infer a layer or a quote from its displayed text.
 export function projectedText(batch, events, retired, projection = {}) {
   const archived = new Set(projection.archived), short = new Set(projection.short);
@@ -111,7 +189,9 @@ export function buildFocusLayerMessage(args, now = Date.now(), events, retired) 
 export function buildPressureMessage(state) {
   const critical = state.level === 'critical';
   const subject = state.reason === 'both' ? 'context and image' : state.reason;
-  const action = critical ? 'Call `focus_equate` before other work.' : 'Fold with `focus_equate` soon.';
+  const action = state.retained ? 'Retained content accounts for most of the pressure. Review what must stay expanded rather than folding the same history again.'
+    : state.reason === 'image' ? 'Review images with `focus_equate`. An image-only update leaves the conversation intact.'
+    : critical ? 'Call `focus_equate` before other work.' : 'Fold with `focus_equate` soon.';
   return createFocusUserMessage({
     text: `<system-reminder>\nFocus reminder: ${subject} pressure is ${state.level}. ${action}\n</system-reminder>`,
     source: {

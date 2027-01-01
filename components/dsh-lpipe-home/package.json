@@ -16,7 +16,7 @@
     "./package.json": "./package.json"
   },
   "dependencies": {
-    "dsh-life-core": "^0.1.0"
+    "dsh-life-core": "^0.1.6"
   },
   "scripts": {
     "test": "node --test test/*.test.mjs",

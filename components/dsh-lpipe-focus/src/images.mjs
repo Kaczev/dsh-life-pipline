@@ -136,34 +136,101 @@ export class ImageCatalog {
     return Array.isArray(values) && values.length === ids.length && values.every((value, i) =>
       value === ids[i] || this.#legacy.get(value) === ids[i]);
   }
+
+  // An image-only receipt carries the entire choice, but only reattaches the
+  // ordered subset that no longer had a visible occurrence in the conversation.
+  matchesUpdate(values, observed) {
+    if (!Array.isArray(values) || new Set(values).size !== values.length) return false;
+    let next = 0;
+    for (const id of values) {
+      if (!this.byId.has(id) || !/^sha256:[a-f0-9]{64}$/.test(id)) return false;
+      if (id === observed[next]) next++;
+    }
+    return next === observed.length;
+  }
 }
 
-// One replaceable tail node owns both selections. No image is attached to a
-// historical text layer, so superseding or collecting that layer cannot lose it.
+// Pass only the nodes that will survive this fold. Keep the earliest selected
+// occurrence in place to preserve the longest possible prefix. Offloading is
+// permanent per occurrence, not per attachment; a later selection can add a
+// fresh block without rewriting the event or reviving an old occurrence.
+export function planImageSelection(session, evs, ids, { sessions } = {}) {
+  const missing = new Set(ids);
+  const targets = [];
+  for (const ev of evs) {
+    const msg = messageOf(ev);
+    if (!Array.isArray(msg?.content) || !msg.content.some(b => b?.type === 'image')) continue;
+    const projected = session.deriveEventMessage ? session.deriveEventMessage(ev) : msg;
+    if (!Array.isArray(projected?.content)) throw new ImageReferenceError('Cannot inspect the current image projection.');
+    const imageIndexes = [];
+    let index = 0;
+    for (const block of projected.content) {
+      if (block?.type !== 'image') continue;
+      // DSH counts all images, including earlier omissions, but rejects a
+      // second offload of an already omitted occurrence.
+      if (block.offloaded !== true && !missing.delete(block.attachment?.attachmentId)) imageIndexes.push(index);
+      index++;
+    }
+    if (imageIndexes.length) targets.push({ seq: ev.seq, imageIndexes });
+  }
+  if (targets.length && (!session.deriveEventMessage || !sessions?.messageProjections?.some(p => p.type === 'image/offload'))) {
+    throw new ImageReferenceError('This host cannot offload the existing images independently.');
+  }
+  // The caller commits the projection and the receipt as one validated batch.
+  return { inputs: targets.length ? [['image/offload', { targets }]] : [], missing: [...missing] };
+}
+
+function imageRefs(ids, catalog) {
+  return ids.map(id => {
+    const attachment = catalog.byId.get(id);
+    if (!attachment) throw new ImageReferenceError(`Unknown image ${id} in this session.`);
+    return attachment;
+  });
+}
+
+const imageBlocks = (ids, catalog) => imageRefs(ids, catalog).map(attachment => ({ type: 'image', attachment }));
+
+export function imageUpdateMessage(ids, missing, catalog, now = Date.now()) {
+  const content = imageBlocks(missing, catalog);
+  if (!content.length) content.push({ type: 'text', text: '<images-updated/>' });
+  return { id: randomUUID(), role: 'user', content,
+    source: { kind: FOCUS_SOURCE_KIND, layer: 'image-selection', images: ids, createdAt: now } };
+}
+
+// Ordinary folds keep their replaceable references separate from text memory.
 export function referenceMessage(todos, ids, catalog, now) {
   const todo = buildTodoMessage(todos, now);
   if (!ids.length) return todo;
-  const content = [...(todo?.content ?? [])];
-  for (const id of ids) {
-    const attachment = catalog.byId.get(id);
-    if (!attachment) throw new Error(`Unknown image ${id}`);
-    content.push({ type: 'image', attachment });
-  }
+  const content = [...(todo?.content ?? []), ...imageBlocks(ids, catalog)];
   return { id: randomUUID(), role: 'user', content,
     source: { kind: FOCUS_SOURCE_KIND, layer: 'references', images: ids, entries: todos, createdAt: now } };
 }
 
-export async function verifySelection(ids, catalog, attachments, signal) {
-  const refs = ids.map(id => {
-    const ref = catalog.byId.get(id);
-    if (!ref) throw new Error(`Unknown image ${id} in this session.`);
-    return ref;
-  });
-  if (!refs.length) return;
+export async function verifySelection(ids, catalog, attachments, signal, { session, llm } = {}) {
+  signal?.throwIfAborted();
+  if (!ids.length) return;
+  const refs = imageRefs(ids, catalog);
   if (!attachments?.readImage) throw new Error('Image storage is unavailable.');
   const limits = attachments.imageLimits;
-  if (limits && (refs.length > limits.maxImagesPerMessage || refs.reduce((n, ref) => n + ref.bytes, 0) > limits.maxMessageImageBytes)) {
-    throw new Error('The selection exceeds the host image budget. Select fewer images.');
+  if (limits) {
+    if (refs.length > limits.maxImagesPerMessage || refs.reduce((n, ref) => n + ref.bytes, 0) > limits.maxMessageImageBytes) {
+      throw new ImageReferenceError('The selection exceeds the host image budget. Select fewer images.');
+    }
+    for (const ref of refs) {
+      if (ref.bytes > limits.maxImageBytes || ref.width * ref.height > limits.maxImagePixels
+        || Math.max(ref.width, ref.height) > limits.maxImageDimension || (limits.mediaTypes && !limits.mediaTypes.includes(ref.mediaType))) {
+        throw new ImageReferenceError(`Image ${ref.attachmentId} does not meet the host image limits.`);
+      }
+    }
+  }
+  const route = session?.requestHeader?.()?.config;
+  if (route?.provider && route.model && llm?.resolveModelInfo) {
+    const info = await llm.resolveModelInfo(route.provider, route.model, signal);
+    signal?.throwIfAborted();
+    // Unspecified modalities are unknown, not a declaration of text-only input.
+    if (info?.inputModalities && !info.inputModalities.includes('image')) {
+      throw new ImageReferenceError('The current model does not accept image input.');
+    }
   }
   for (const [i, ref] of refs.entries()) {
     signal?.throwIfAborted();
@@ -173,4 +240,5 @@ export async function verifySelection(ids, catalog, attachments, signal) {
       throw new Error(`Image ${ids[i]} is unavailable. Change the selection.`);
     }
   }
+  signal?.throwIfAborted();
 }
