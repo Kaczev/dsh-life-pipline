@@ -230,6 +230,31 @@ function vision(events) {
   return { session, services, tool, reads, read };
 }
 
+test('requesting a visible original returns the image again, even with a prior recall in context', async () => {
+  const events = [illustrated(0, photo('a'))];
+  const { session, tool, read, reads } = vision(events);
+  session.surface.nodes = [0];
+  const args = { seq: [0], images: true };
+  const status = await read({ seq: [0], images: false });
+  assert.match(status.text, /Image #0\.1: visible on surface/);
+  assert.equal(status.images, undefined);
+  assert.deepEqual(reads, []);
+  const first = await read(args);
+  assert.match(first.text, /Image #0\.1: attached 1\./);
+  assert.deepEqual(tool.output.render(args, first), [text(first.text), photo('a')]);
+  const request = call(1, 'focus_read', args);
+  const copy = result(2, request, first.text);
+  copy.data.message.content = tool.output.render(args, first);
+  copy.data.meta = tool.output.presentationMeta(args, first);
+  events.push(request, copy);
+  session.surface.nodes = [0, 2];
+  const again = await read(args);
+  assert.deepEqual(again, first);
+  assert.deepEqual(reads, Array(2).fill(photo('a').attachment.attachmentId));
+  assert.match((await read({ seq: [2] })).text, /not an original/);
+  assert.deepEqual(collectFocusHistory(events).currentImages, []);
+});
+
 test('memory defaults to actual visibility; filtering by purpose returns only the requested original, not a new selection', async () => {
   const events = [illustrated(0, photo('a'), text('Reference.'), photo('b'))];
   fold(events, { keep: { 设计: 'Adjust only the sleeves.' }, images: { 设计: {
@@ -253,10 +278,13 @@ test('memory defaults to actual visibility; filtering by purpose returns only th
   assert.doesNotMatch(page.text, /袖型|领口/);
   assert.deepEqual(tool.output.render(args, page), [text(page.text), photo('a')]);
   assert.deepEqual(tool.output.presentationMeta(args, page), { focusRecallImages: [photo('a').attachment.attachmentId] });
+  const visible = await read({ memory: '设计', images: ['袖型'] });
+  assert.deepEqual(visible.images, [photo('b').attachment]);
+  assert.doesNotMatch(visible.text, /领口|配色/);
   const all = await read({ memory: '设计', images: true });
-  assert.match(all.text, /already visible on surface/);
-  assert.deepEqual(all.images, [photo('a').attachment]);
-  assert.deepEqual(reads, Array(2).fill(photo('a').attachment.attachmentId));
+  assert.match(all.text, /"袖型" #0\.2 \(keep\): attached 1[\s\S]*"领口" #0\.1 \(remember\): attached 2[\s\S]*"配色" .*same image as #0\.1/);
+  assert.deepEqual(all.images, [photo('b').attachment, photo('a').attachment]);
+  assert.deepEqual(reads, ['a', 'b', 'b', 'a'].map(key => photo(key).attachment.attachmentId));
   assert.deepEqual(events, before);
   assert.deepEqual(collectFocusHistory(events).currentImages, [photo('b').attachment.attachmentId]);
 });
@@ -272,7 +300,8 @@ test('photo-only originals and paired tool pictures are recalled by seq or autom
   copied.data.message.content.push(photo('d'));
   const events = [illustrated(0, photo('a')), request, produced, assistant(3, 'Approved.'), injected, prior, copied];
   fold(events, { remember: { 原稿: [[0, 3]] } }, { focusVersion: 71 });
-  const { read } = vision(events);
+  const { read, session } = vision(events);
+  session.surface.nodes = [0, 2, 3, 4, 6];
   const bySeq = await read({ seq: [4, 6, 0, [0, 3]], images: true });
   assert.match(bySeq.text, /Skipped #4:[\s\S]*Skipped #6:[\s\S]*Image #0\.1[\s\S]*Image #2\.1[\s\S]*Approved\./);
   assert.deepEqual(bySeq.images, [photo('a').attachment, photo('b').attachment]);
@@ -352,7 +381,8 @@ test('same-batch recall cannot see a faster registration, text or picture, even 
 
 test('paged recall honors host count, byte and routed token limits, deduplicates across pages and expires on rewind', async () => {
   const events = [illustrated(0, photo('a'), photo('b'), photo('a'), photo('c'))];
-  const { read, services, reads } = vision(events);
+  const { read, services, reads, session } = vision(events);
+  session.surface.nodes = [0];
   services.attachments.imageLimits = { maxImagesPerMessage: 1 };
   const first = await read({ seq: [0], images: true });
   assert.deepEqual(first.images, [photo('a').attachment]);
@@ -374,9 +404,84 @@ test('paged recall honors host count, byte and routed token limits, deduplicates
   await assert.rejects(read({ cursor: first.cursor }), /expired cursor/);
 });
 
+test('a failed read does not reserve the image, even across pages; replay preserves the successful occurrence', async () => {
+  const events = [illustrated(0, photo('a'), photo('b'), photo('a'), photo('c'), photo('a'))];
+  const { read, services, reads } = vision(events);
+  const { attachments } = services;
+  attachments.imageLimits = { maxImagesPerMessage: 1 };
+  attachments.readImage = async ref => {
+    reads.push(ref.attachmentId);
+    if (reads.length === 1) throw Error('offline');
+  };
+  const first = await read({ seq: [0], images: true });
+  assert.match(first.text, /#0\.1: unavailable/);
+  assert.deepEqual(first.images, [photo('b').attachment]);
+  const second = await read({ cursor: first.cursor });
+  assert.match(second.text, /#0\.3: attached 1/);
+  assert.deepEqual(second.images, [photo('a').attachment]);
+  assert.deepEqual(await read({ cursor: first.cursor }), second);
+  const third = await read({ cursor: second.cursor });
+  assert.match(third.text, /#0\.5: same image as #0\.3/);
+  assert.deepEqual(third.images, [photo('c').attachment]);
+  assert.equal(third.cursor, undefined);
+  assert.deepEqual(reads, ['a', 'b', 'a', 'a', 'c'].map(key => photo(key).attachment.attachmentId));
+
+  attachments.imageLimits = {};
+  reads.length = 0;
+  const together = await read({ seq: [0], images: true });
+  assert.deepEqual(together.images, ['b', 'a', 'c'].map(key => photo(key).attachment));
+  assert.match(together.text, /#0\.3: attached 2[\s\S]*#0\.5: same image as #0\.3/);
+});
+
+test('replaying a page with a different failed photo keeps both continuations independent', async () => {
+  const events = [illustrated(0, ...['a', 'b', 'c', 'd', 'e', 'b', 'c'].map(photo))];
+  const { read, services: { attachments } } = vision(events);
+  attachments.imageLimits = { maxImagesPerMessage: 1 };
+  const first = await read({ seq: [0], images: true });
+  attachments.imageLimits.maxImagesPerMessage = 2;
+  let failed = 'b';
+  attachments.readImage = async ref => {
+    if (ref.attachmentId === photo(failed).attachment.attachmentId) throw Error('offline');
+  };
+  const left = await read({ cursor: first.cursor });
+  failed = 'c';
+  const right = await read({ cursor: first.cursor });
+  assert.deepEqual(left.images, [photo('c').attachment, photo('d').attachment]);
+  assert.deepEqual(right.images, [photo('b').attachment, photo('d').attachment]);
+  assert.notEqual(left.cursor, right.cursor);
+  failed = 'f';
+  assert.deepEqual((await read({ cursor: left.cursor })).images, [photo('e').attachment, photo('b').attachment]);
+  assert.deepEqual((await read({ cursor: right.cursor })).images, [photo('e').attachment, photo('c').attachment]);
+});
+
+test('explicit photos arrive before long speech or memory bodies, with all text still available exactly once', async () => {
+  const long = '🧵'.repeat(18000);
+  const events = [user(0, long), illustrated(1, text(long), photo('a'))];
+  fold(events, { remember: { 旧稿: long, 样衣: long }, images: { 样衣: { remember: { 领口: '#1.1' } } } }, { focusVersion: 71 });
+  const { read } = vision(events);
+  for (const [args, copies] of [
+    [{ seq: [1], images: true }, 1], [{ seq: [[0, 1]], images: true }, 2],
+    [{ memory: '样衣', images: ['领口'] }, 1], [{ memory: ['旧稿', '样衣'], images: true }, 2],
+  ]) {
+    let page = await read(args);
+    assert.deepEqual(page.images, [photo('a').attachment]);
+    assert.match(page.text, /#1\.1.*: attached 1/);
+    let body = '', count = 0;
+    for (;;) {
+      assert.ok(page.text.length <= 16000 && page.text.isWellFormed() && ++count < 12);
+      body += page.text;
+      if (!page.cursor) break;
+      page = await read({ cursor: page.cursor });
+      assert.equal(page.images, undefined);
+    }
+    assert.equal(body.match(/🧵/gu).length, copies * 18000);
+  }
+});
+
 test('unknown capability, storage, budget and failed variants leave text evidence; cancellation never becomes a success', async () => {
   const events = [illustrated(0, text('Original.'), photo('a'))];
-  const { read, services, reads } = vision(events);
+  const { read, services, reads, session } = vision(events);
+  session.surface.nodes = [0];
   const args = { seq: [0], images: true };
   async function unavailable(reason) {
     const page = await read(args);

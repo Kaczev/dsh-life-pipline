@@ -56,17 +56,26 @@ async function prepare({ agent, signal }, { attachments, llm, tokenMeter, compac
 
 // A page may be smaller than the Host's hard limits. A refusal for a single
 // image yields a reason and advances; a full page resumes at that same image.
-export function visualPage(exec, services, catalog, events, { before, attach, pageLimit, heading }) {
-  const images = [], seen = new Map();
+export function visualPage(exec, services, catalog, events, { before, attach, pageLimit, heading, previous }) {
+  const images = [], seen = new Map(), links = [];
+  // A cursor records only the identities actually delivered, not every link
+  // we walked past. Share the earlier pages rather than copying their maps.
+  for (let page = previous; page; page = page.previous) {
+    for (const [id, source] of page.links) seen.set(id, source);
+  }
+  function record(id, source) {
+    seen.set(id, source);
+    links.push([id, source]);
+  }
+  function checkpoint(prior) {
+    if (!links.length) return previous;
+    // Replaying a cursor can succeed where an earlier attachment read failed.
+    if (prior?.links.length === links.length && prior.previous === previous &&
+      links.every(([id, source], i) => id === prior.links[i][0] && source === prior.links[i][1])) return prior;
+    return { previous, links };
+  }
   let visible, limits, bytes = 0;
   const fits = text => !images.length || limits.fits(text, images);
-  function observe(picture) {
-    const { id, source } = picture;
-    const valid = catalog.sourcesAt(pictureSourceSeq(source)).some(p => p.source === source && p.id === id);
-    const shared = seen.get(id);
-    if (valid && !shared) seen.set(id, source);
-    return { picture, valid, shared };
-  }
   function visibleAtCall() {
     const { session } = exec.agent;
     if (before === undefined || !session.surface?.nodes) return visibleImageIds(session, events);
@@ -74,7 +83,7 @@ export function visualPage(exec, services, catalog, events, { before, attach, pa
     return visibleImageIds({ surface: { nodes: [...session.surface.nodes].filter(seq => seq < before) },
       deriveEventMessage: session.deriveEventMessage?.bind(session) }, events);
   }
-  async function describe({ picture: { id, source, purpose, mode }, valid, shared }, text) {
+  async function describe({ id, source, purpose, mode }, text) {
     const label = purpose && purpose !== source ? `${JSON.stringify(purpose)} ${source}` : source;
     const line = `Image ${label}${mode ? ` (${mode})` : ''}`;
     if (text.length + line.length + 96 > pageLimit) return;
@@ -82,12 +91,17 @@ export function visualPage(exec, services, catalog, events, { before, attach, pa
       const piece = `${line}: ${status}.`;
       if (fits(`${text}\n${piece}`)) return piece;
     };
+    const valid = catalog.sourcesAt(pictureSourceSeq(source)).some(p => p.source === source && p.id === id);
     if (!valid) return note('original unavailable');
-    visible ??= visibleAtCall();
-    const present = visible.has(id);
-    const state = `${present ? 'visible' : 'not visible'} on surface`;
-    if (shared) return note(`same image as ${shared}${attach ? '' : `; ${state}`}`);
-    if (!attach) return note(state);
+    const shared = seen.get(id);
+    if (!attach) {
+      visible ??= visibleAtCall();
+      const state = `${visible.has(id) ? 'visible' : 'not visible'} on surface`;
+      if (shared) return note(`same image as ${shared}; ${state}`);
+      record(id, source);
+      return note(state);
+    }
+    if (shared) return note(`same image as ${shared}`);
     try {
       limits ??= await prepare(exec, services());
     } catch {
@@ -95,7 +109,6 @@ export function visualPage(exec, services, catalog, events, { before, attach, pa
       limits = { error: 'could not check model or context budget' };
     }
     if (limits.error) return note(limits.error);
-    if (present) return note('already visible on surface');
     const { attachments, llm, route } = limits;
     const ref = catalog.byId.get(id);
     const policy = attachments.imageLimits;
@@ -125,8 +138,9 @@ export function visualPage(exec, services, catalog, events, { before, attach, pa
       return note('unavailable or outside image limits');
     }
     images.push(ref);
+    record(id, source);
     bytes += ref.bytes;
     return included;
   }
-  return { images, observe, describe, fits };
+  return { images, describe, fits, checkpoint };
 }

@@ -173,6 +173,26 @@ test('only actual returned attachments count, not purpose names, typed IDs, or t
   assert.equal(broken.attachments.length, 0);
 });
 
+test('a visible photo from focus_read renders as an attachment beside the original speech', async () => {
+  const message = user(7, '请再看一下。');
+  const attachment = { attachmentId: `sha256:${'a'.repeat(64)}`, mediaType: 'image/png', width: 4, height: 3, bytes: 100 };
+  message.data.content.push({ type: 'image', attachment });
+  const session = { snapshotEvents: () => [message], surface: { nodes: [7] } };
+  const tool = createRecallTool({ services: () => ({
+    llm: { resolveModelInfo: async () => ({ inputModalities: ['image'], context: { contextWindow: 100000 } }) },
+    tokenMeter: { measure: () => ({ totalTokens: 2000 }), estimateMessage: () => 1000 },
+    attachments: { async readImage(ref) { assert.deepEqual(ref, attachment); } },
+  }) });
+  const args = { seq: [7], images: true };
+  const actual = await tool.execute(args, { agent: { session, options: { provider: 'offline', model: 'vision' } } });
+  const model = render(tool, args, actual);
+  assert.equal(model.status, '1 张图片');
+  assert.deepEqual(model.attachments, [attachment]);
+  assert.deepEqual(recallRows(model.action, model.output, zh), [
+    { source: '#7.1', index: '1' }, { name: '用户', seq: '#7', text: '请再看一下。' },
+  ]);
+});
+
 test('subsequent pages never promote a fragment to speaker metadata or put a cursor in the caption', async () => {
   const tool = createRecallTool();
   const session = { snapshotEvents: () => [user(0, 'x'.repeat(16_000))] };
