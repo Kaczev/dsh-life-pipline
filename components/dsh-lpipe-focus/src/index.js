@@ -83,6 +83,7 @@ export function apply(ctx, options = {}, internals = {}) {
   const services = () => ({
     cache,
     sessions: ctx.get?.('sessions'),
+    systemPrompt: ctx.get?.('systemPrompt'),
     tokenMeter: ctx.get?.('tokenMeter'),
     attachments: ctx.get?.('attachments'),
     llm: ctx.get?.('llm'),
@@ -96,6 +97,9 @@ export function apply(ctx, options = {}, internals = {}) {
     onDiagnostic: writeDiagnostic,
   });
 
+  // A creation listener can be skipped, and a child acquires its owner after creation.
+  // The inbox claim is synchronous and precedes ToolStep.capture; pre-step is too late.
+  ctx.on?.('agent/inbox/claimed', ({ agent }) => { focusEnabled(agent); });
   ctx.on?.('agent/pre-step', preStep, { prepend: true });
 
   ctx.inject(['tools', 'agents'], (toolsCtx) => {

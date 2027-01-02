@@ -31,7 +31,9 @@ original experience rather than filling gaps with assumptions.
 
 Use \`focus_equate\` to register a memory while its significance
 is clear. Fold when substantial context no longer needs
-your attention or a pressure reminder arrives. At critical
-context pressure, fold before continuing other work.
+your attention.
+
+When context pressure is elevated, fold soon.
+At critical context pressure, fold before continuing other work.
 
 Use \`focus_read\` to recall experiences and images from this session.`;

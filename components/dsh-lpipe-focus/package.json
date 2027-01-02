@@ -1,6 +1,6 @@
 {
   "name": "dsh-lpipe-focus",
-  "version": "7.1.0",
+  "version": "7.1.1",
   "type": "module",
   "description": "Register memories before folding and recall original conversations and images by name in Lpipe.",
   "license": "AGPL-3.0-or-later",
@@ -24,7 +24,7 @@
   "dsh": {
     "bundle": { "patch": "./cordis.patch.yml" },
     "client": {
-      "inject": ["@deepseek-ai/dsh-client-connection", "@deepseek-ai/dsh-client-ui-slots"],
+      "inject": ["@deepseek-ai/dsh-client-connection", "@deepseek-ai/dsh-client-ui-slots", "@deepseek-ai/dsh-client-ui-tool"],
       "platform": "web"
     }
   }

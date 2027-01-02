@@ -5,7 +5,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 import { DEFAULT_CONFIG, FIELD_BOUNDS } from '../src/config.mjs';
-import { wrapClient } from '../scripts/build-client.mjs';
+import { clientSource, wrapClient } from '../scripts/build-client.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const panelSource = readFileSync(resolve(here, '../client/panel.js'), 'utf8');
@@ -121,28 +121,46 @@ test('the client build produces identical LF output for LF and CRLF sources', ()
   assert.equal(lf.includes('\r'), false);
 });
 
-test('lib/client.js matches build output and registers exclusively into lpipe.settings.panel', () => {
-  assert.equal(bundleCode, wrapClient(panelSource), 'lib/client.js must stay in sync with client/panel.js');
+test('the bundle registers the settings and only the two Focus call keys with their slot owners', async () => {
+  assert.equal(bundleCode, wrapClient(await clientSource()), 'lib/client.js must stay in sync with all client sources');
   const { id, exported } = loadBundle();
   assert.equal(id, 'dsh-lpipe-focus');
 
   const registrations = [];
+  const disposers = [];
+  const mounted = new Set();
   exported.apply({
     connection: { rpc: { call: () => Promise.resolve({ ok: true }) } },
     slots: {
       inject(slotName, fn) {
-        assert.equal(slotName, 'lpipe.settings.panel');
-        fn();
+        disposers.push(fn());
+        assert.equal(registrations.at(-1).options.name, slotName);
       },
       register(options, component) {
         registrations.push({ options, component });
+        mounted.add(options);
+        return () => mounted.delete(options);
       },
     },
   });
-  assert.equal(registrations.length, 1);
-  assert.equal(registrations[0].options.id, 'focus');
-  assert.equal(registrations[0].options.name, 'lpipe.settings.panel');
-  assert.equal(registrations[0].options.label(), '聚焦管线');
+  assert.equal(registrations.length, 3);
+  const panel = registrations.find(r => r.options.name === 'lpipe.settings.panel');
+  assert.equal(panel.options.id, 'focus');
+  assert.equal(panel.options.label(), '聚焦管线');
+  const tools = registrations.filter(r => r.options.name === 'tool.call.toolview');
+  assert.deepEqual(tools.map(r => r.options.key), ['focus_equate', 'focus_read']);
+  assert.ok(tools.every(r => typeof r.component === 'function'));
+  disposers.forEach(dispose => dispose());
+  assert.equal(mounted.size, 0);
+});
+
+test('all call headers match the native tool contrast and keep detail colors inside the body', () => {
+  const css = readFileSync(resolve(here, '../client/tool-views.css'), 'utf8');
+  const head = css.match(/\.lpf-call \.lpf-head\s*\{([^}]+)\}/)?.[1];
+  assert.match(head, /color:\s*var\(--dsw-alias-label-tertiary\)/);
+  assert.match(css, /button\.lpf-head:hover\s*\{[^}]*color:\s*var\(--dsw-alias-label-secondary\)/);
+  assert.doesNotMatch(css, /(?:\[data-state="ok"\]|\[aria-expanded="true"\])[^{}]*\{[^}]*\bcolor:/);
+  assert.match(css, /\.lpf-topic::before\s*\{[^}]*var\(--dsw-alias-label-caption\)/);
 });
 
 test('panel keeps host neutral and state tokens with a theme-aware focus accent', () => {

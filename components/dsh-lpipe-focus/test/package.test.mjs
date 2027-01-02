@@ -20,6 +20,7 @@ test('the package advertises a client, icon, bilingual metadata, and depends onl
   assert.deepEqual(pkg.dsh.client.inject, [
     '@deepseek-ai/dsh-client-connection',
     '@deepseek-ai/dsh-client-ui-slots',
+    '@deepseek-ai/dsh-client-ui-tool',
   ]);
   assert.equal(pkg.dsh.client.platform, 'web');
   assert.equal(pkg.dsh.bundle.patch, './cordis.patch.yml');

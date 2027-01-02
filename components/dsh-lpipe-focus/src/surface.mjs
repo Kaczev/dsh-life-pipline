@@ -8,6 +8,7 @@ import { buildTrail } from './trail.mjs';
 import { reviewNotice } from './evidence.mjs';
 import { estimateBudget, estimateUncommitted, evaluatePressure, measurePressure, resolveStepBudget } from './pressure.mjs';
 import { planCollection } from './reclaim.mjs';
+import { contiguousInputs, foldLayout, sectionUpdate } from './layout.mjs';
 import { historyIndex, recoveryNotice } from './archive.mjs';
 import { FOCUS_TOOL_NAME, collectFocusHistory, readSessionEvents } from './tools.mjs';
 
@@ -92,47 +93,17 @@ export function isSurfaceSpanBalanced(events, start, end) {
 function replacement(nodes, start, end, msg) {
   return ['user/message', msg, { surfaceOp: { op: 'replace', startSeq: nodes[start], endSeq: nodes[end] }, sourceEventSeqs: nodes.slice(start, end + 1) }];
 }
-function hasIndependentToolDefinitions(session) {
-  // On the native request path a surface edit starts a new declaration series.
-  // Require that path and immediate schemas; a deferred tool can still need its activation message.
-  if (typeof session.requestHeader !== 'function' || typeof session.toolHistory !== 'function'
-    || !Number.isSafeInteger(session.surface?.contentGeneration)) return false;
-  const tools = session.requestHeader()?.tools;
-  const history = session.toolHistory();
-  return Array.isArray(history?.tools) && Array.isArray(history.updates) && Array.isArray(tools)
-    && tools.every(t => typeof t?.name === 'string' && t.name.length > 0 && typeof t.description === 'string'
-      && t.parameters?.type === 'object' && t.deferLoading !== true);
-}
-function fixed(ev, independentTools) {
-  if (ev?.type === 'system/message') return true;
-  if (ev?.type !== 'developer/message') return false;
-  const msg = ev.data?.message;
-  const registry = msg?.source?.kind === 'tool-registry';
-  const toolChange = b => b?.type === 'tool-addition' || b?.type === 'tool-removal';
-  if (!registry) return msg?.content?.some(toolChange) === true;
-  return !(Array.isArray(msg.content) && msg.content.length &&
-    msg.content.every(b => toolChange(b) && typeof b.toolName === 'string' && b.toolName.length > 0
-      && Object.keys(b).every(key => key === 'type' || key === 'toolName')) && independentTools());
-}
-// DSH may insert section updates when plugins reload. Keep each update at its
-// original authority and position; never replace an unrecognized system node.
-function sectionUpdate(ev) {
-  if (ev?.type === 'developer/message') return true;
-  const source = ev?.data?.message?.source;
-  return ev?.type === 'system/message' && source?.kind === 'system-prompt'
-    && Array.isArray(source.sections) && source.sections.length > 0;
-}
 function coveredBy(key) {
   return createFocusUserMessage({ text: `<folded into="${key}"/>`, source: { kind: FOCUS_SOURCE_KIND, layer: 'covered', key } });
 }
-// Pre-step runs outside an open step. Re-emitting a system message here would
-// invalidate log replay. Leave the original in place and cover only nonempty
-// runs before it; the final run receives the actual equivalence layer.
-function splitAtUpdates(evs, cuts, start, end, key) {
+// Preserve unknown instructions and unsupported hosts' original nodes. Only
+// those exceptional cuts need the old split representation.
+function splitAtUpdates(evs, cuts, start, end, key, layout) {
   const covered = [];
   for (let i = start; i < end; i++) {
     if (!sectionUpdate(evs[i])) continue;
     if (!cuts[i]) throw new Error('Cannot split a tool batch at a system update.');
+    if (layout?.absorb(evs[i])) continue;
     if (start < i) covered.push({ start, end: i - 1, msg: coveredBy(key) });
     start = i + 1;
   }
@@ -181,7 +152,8 @@ export function preflightFold(session, layer, history, runtime, projection = {})
   const { tokenMeter, llm, compaction } = runtime;
   const events = readSessionEvents(session);
   if (hasActiveCompaction(events)) throw new Error('Wait for compaction to finish.');
-  const { surfaceEvents: evs, cuts, lastLayerIdx } = inspectLayers(session, events, history);
+  const inspected = inspectLayers(session, events, history);
+  const { surfaceEvents: evs, cuts, lastLayerIdx } = inspected;
   const end = evs.findLastIndex(ev => toolCalls(ev).some(c => c.name === FOCUS_TOOL_NAME));
   if (end <= lastLayerIdx || !cuts[end]) throw new Error('No isolated fold call on the current conversation.');
   const ids = projection.ids ?? layer.images ?? history.currentImages;
@@ -214,8 +186,9 @@ export function preflightFold(session, layer, history, runtime, projection = {})
     }
     return;
   }
-  let start = lastLayerIdx + 1;
-  if (lastLayerIdx < 0) while (start < end && ['system/message', 'developer/message'].includes(evs[start].type)) start++;
+  const measured = tokenMeter?.measure?.(session);
+  const layout = foldLayout(session, events, inspected, runtime, measured);
+  const { start } = layout;
   const span = evs.slice(start, end).filter(ev => !sectionUpdate(ev));
   if (!cuts[start] || span.some(ev => ev.type === 'system/message')) throw new Error('Cannot fold across protected instructions or incomplete tool results.');
   if (span.some(ev => {
@@ -229,7 +202,6 @@ export function preflightFold(session, layer, history, runtime, projection = {})
   const base = referenceMessage([], missing, history.catalog, Date.now());
   const legend = pictureLegend(projection.links, ids, missing);
   const tail = evidenceTail(base, legend);
-  const measured = tokenMeter?.measure?.(session);
   const prices = new Map(measured?.nodes?.map(node => [node.seq, node.tokens]));
   const receipts = new Set();
   let old = 0, replaced = 0;
@@ -243,7 +215,7 @@ export function preflightFold(session, layer, history, runtime, projection = {})
     if (focus) receipts.add(focus.id);
     if (!focus && !receipts.delete(resultId(ev)) && !layerOf(ev)) old += price;
   }
-  const { covered } = splitAtUpdates(evs, cuts, start, end, layer.key);
+  const { covered } = splitAtUpdates(evs, cuts, start, end, layer.key, layout);
   const tailCost = tail ? estimate(tail) : 0;
   const cost = estimate(body) + tailCost + covered.reduce((n, part) => n + estimate(part.msg), 0);
   if (cost >= old) throw new Error('This fold would not shrink the conversation. Keep less or continue without folding.');
@@ -275,20 +247,18 @@ export function foldPendingEquivalences(session, { now = Date.now(), turn = 0, s
   if (hasActiveCompaction(events)) return null;
   const inspected = inspectLayers(session, events);
   const { nodes, surfaceEvents: evs, cuts, lastLayerIdx } = inspected;
-  let independentTools;
-  const isFixed = ev => fixed(ev, () => (independentTools ??= hasIndependentToolDefinitions(session)));
-  let start = lastLayerIdx + 1;
-  if (lastLayerIdx < 0) while (start < evs.length && ['system/message', 'developer/message'].includes(evs[start].type)) start++;
+  const layout = foldLayout(session, events, inspected, runtime);
+  let start = layout.start;
   const first = start;
   const matches = [];
   let history = inspected.history;
   let blocked = false, legacyBlocked = false;
   for (let i = start; i + 1 < evs.length; i++) {
     if (sectionUpdate(evs[i]) && cuts[i]) {
-      if (evs[i].type === 'developer/message' && isFixed(evs[i])) legacyBlocked = true;
+      if (evs[i].type === 'developer/message' && layout.blocksLegacy(evs[i])) legacyBlocked = true;
       continue;
     }
-    if (isFixed(evs[i])) blocked = true;
+    if (evs[i].type === 'system/message' || evs[i].type === 'developer/message') blocked = true;
     const calls = toolCalls(evs[i]);
     if (calls.length !== 1 || calls[0].name !== FOCUS_TOOL_NAME || !cuts[i] || !cuts[i + 2]) continue;
     if (evs[i + 1]?.type !== 'tool/result' || resultId(evs[i + 1]) !== calls[0].id) continue;
@@ -338,7 +308,7 @@ export function foldPendingEquivalences(session, { now = Date.now(), turn = 0, s
       const entries = [...carry.entries.filter(e => !carry.short.includes(e.key)), ...batchEntries(layer)];
       const selected = new Set(match.recentSeqs);
       const recent = selected.size ? selectRecent(span, entries, rows => rows.every(m => selected.has(m.seq))) : [];
-      const split = splitAtUpdates(evs, cuts, start, i, layer.key);
+      const split = splitAtUpdates(evs, cuts, start, i, layer.key, layout);
       for (const part of split.covered) inputs.push(replacement(nodes, part.start, part.end, part.msg));
       let tail;
       if (final) {
@@ -348,8 +318,10 @@ export function foldPendingEquivalences(session, { now = Date.now(), turn = 0, s
         const legend = pictureLegend(match.links, match.currentImages, plan.missing);
         tail = evidenceTail(referenceMessage([], plan.missing, history.catalog, now), legend, trail, resolveSpeech(events, recent));
       }
-      inputs.push(replacement(nodes, split.start, tail ? i : end, buildMemoryMessage(layer, events, now, carry)));
-      if (tail) inputs.push(replacement(nodes, end, end, tail));
+      // Keep the call and result together when there is room for a separate tail.
+      const tailStart = split.start < i ? i : end;
+      inputs.push(replacement(nodes, split.start, tail ? tailStart - 1 : end, buildMemoryMessage(layer, events, now, carry)));
+      if (tail) inputs.push(replacement(nodes, tailStart, end, tail));
       start = end + 1;
       continue;
     }
@@ -387,7 +359,8 @@ export function foldPendingEquivalences(session, { now = Date.now(), turn = 0, s
     if (tail) inputs.push(replacement(nodes, end, end, tail));
     start = end + 1;
   }
-  session.append([...projection, ...inputs]);
+  const writes = contiguousInputs(session, inspected, layout, inputs, projection.length, turn);
+  session.append([...projection, ...writes]);
   const shadowed = new Set(inputs.flatMap(([, , opts]) => opts.sourceEventSeqs));
   const beforeChars = evs.reduce((n, ev) => n + (shadowed.has(ev.seq) ? charsOfSurfaceEvent(ev) : 0), 0);
   const afterChars = inputs.reduce((n, [type, data]) => n + charsOfSurfaceEvent({ type, data }), 0);

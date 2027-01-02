@@ -199,18 +199,38 @@ export function buildFocusLayerMessage(args, now = Date.now(), events, retired) 
 
 export function buildPressureMessage(state, details = '') {
   const critical = state.level === 'critical';
-  const subject = state.reason === 'both' ? 'context and image' : state.reason;
-  const action = state.retained ? 'Retained content accounts for most of the pressure. Review what must stay expanded rather than folding the same history again.'
-    : state.reason === 'image' ? 'Review images with `focus_equate`. An image-only update leaves the conversation intact.'
-    : critical ? 'Call `focus_equate` before other work.' : 'Fold with `focus_equate` soon.';
+  const comfort = state.level === 'comfort';
+  const lines = ['<system-reminder>'];
+  if (state.retained) {
+    lines.push('Focus reminder: Retained content accounts for most of the pressure. Review what must stay expanded rather than folding the same history again.');
+  } else if (comfort) {
+    lines.push(`Your working context has reached its preferred size.
+
+Consider folding with \`focus_equate\`, especially if details
+from separate activities have accumulated.
+
+If your current work still benefits from keeping this much
+context directly available, you may continue without folding.
+Reconsider folding when that need passes.`);
+  } else if (state.reason !== 'image') {
+    const action = critical ? 'Fold with `focus_equate` before other work.' : 'Fold with `focus_equate` soon.';
+    lines.push(`Focus reminder: context pressure is ${state.level}. ${action}`);
+  }
+  if (state.reason !== 'context') {
+    lines.push(state.reason === 'both' && !comfort && !state.retained
+      ? 'Review images as part of the fold.'
+      : 'Focus reminder: image pressure is elevated. Review images with `focus_equate`. An image-only update leaves the conversation intact.');
+  }
+  if (details) lines.push(details);
+  lines.push('</system-reminder>');
   return createFocusUserMessage({
-    text: `<system-reminder>\nFocus reminder: ${subject} pressure is ${state.level}. ${action}${details ? `\n${details}` : ''}\n</system-reminder>`,
+    text: lines.join('\n'),
     source: {
       ...state,
       kind: FOCUS_SOURCE_KIND,
       layer: critical ? 'pressure' : 'nudge',
       form: 'notice',
-      summary: critical ? '聚焦 · 紧迫提醒' : '聚焦 · 整理提醒',
+      summary: critical ? '聚焦 · 紧迫提醒' : comfort ? '聚焦 · 舒适提醒' : '聚焦 · 整理提醒',
     },
   });
 }

@@ -353,6 +353,18 @@ export function collectFocusHistory(events, beforeSeq = Infinity, session) {
       case 'user/message': {
         pending = null;
         const source = data?.source;
+        // Closing a historical gap can put an older layer at a newer log
+        // position. An exact re-projection must not replay its writes over
+        // newer values, consume registrations or change image selections.
+        const original = ev.surfaceOp?.endSeq;
+        if (source?.kind === FOCUS_SOURCE_KIND && visibleLayers.has(original)) {
+          const prior = events[original]?.seq === original ? events[original] : events.find(e => e.seq === original);
+          if (isDeepStrictEqual(source, prior?.data.source) && isDeepStrictEqual(data.content, prior.data.content)) {
+            visibleLayers.set(ev.seq, visibleLayers.get(original));
+            if (sources.has(original)) sources.set(ev.seq, sources.get(original));
+            break;
+          }
+        }
         if (source?.kind === FOCUS_SOURCE_KIND && source.layer === 'memory') {
           try {
             const prior = batches.get(source.key);

@@ -68,16 +68,19 @@ export async function resolveStepBudget({ agent, modelSelection, signal, llm, co
 
 const own = source => source?.kind === FOCUS_SOURCE_KIND;
 const notice = source => own(source) && (source.layer === 'pressure' || source.layer === 'nudge');
-const levelOf = (value, warn, critical) => value >= critical ? 2 : value >= warn ? 1 : 0;
 
 function contextLevel({ tokens, budget }, config) {
-  const normal = Math.min(budget * config.nudgePercent, (config.comfortTokens || Infinity) * 100);
-  return levelOf(tokens * 100, normal, budget * config.pressurePercent);
+  // A large input can cross several lines at once. Never issue a weaker
+  // notice ahead of, or in addition to, the one the current budget needs.
+  if (tokens * 100 >= budget * config.pressurePercent) return 'critical';
+  if (tokens * 100 >= budget * config.nudgePercent) return 'elevated';
+  if (config.comfortTokens > 0 && tokens >= config.comfortTokens) return 'comfort';
+  return null;
 }
 
 function classify(context, images) {
   return {
-    level: context === 2 ? 'critical' : context || images ? 'elevated' : null,
+    level: context ?? (images ? 'elevated' : null),
     reason: context ? images ? 'both' : 'context' : images ? 'image' : null,
   };
 }
@@ -113,7 +116,7 @@ function inspectPressure({ session, incoming = [], evs, lastLayerIdx = -1, token
   }
   let tokens = measured?.totalTokens ?? 0;
   let imageCount = 0, newImages = 0, work = 0;
-  let nudged = false, imageNudged = false, retainedSeen = false, criticalCount = 0, lastCritical;
+  let comfortSeen = false, nudged = false, imageNudged = false, retainedSeen = false, criticalCount = 0, lastCritical;
   const estimate = msg => measured ? tokenMeter.estimateMessage?.(msg) ?? 0 : 0;
   const registrations = new Set();
   function account(msg, images, cost) {
@@ -126,7 +129,12 @@ function inspectPressure({ session, incoming = [], evs, lastLayerIdx = -1, token
       }
       if (notice(source) && (source.reason === 'image' || source.reason === 'both')) imageNudged = true;
       if (source.reason === 'image') return;
-      if (source.layer === 'nudge') nudged = true;
+      if (source.layer === 'nudge') {
+        // Older nudges already requested a fold soon, regardless of which
+        // threshold triggered them. Only an explicit comfort check is softer.
+        if (source.level === 'comfort') comfortSeen = true;
+        else nudged = true;
+      }
       if (source.layer === 'pressure') {
         if (source.retained) { retainedSeen = true; return; }
         // The old character notice has no growth baseline. Treat it as a
@@ -141,8 +149,14 @@ function inspectPressure({ session, incoming = [], evs, lastLayerIdx = -1, token
     newImages += images;
     if (msg.role === 'assistant' && Array.isArray(msg.content)) {
       const calls = msg.content.filter(b => b.type === 'tool-call');
-      for (const c of calls) if (c.name === 'focus_equate') registrations.add(c.id);
-      if (calls.length && calls.every(c => c.name === 'focus_equate')) return;
+      const updates = calls.filter(c => c.name === 'focus_equate');
+      if (updates.length) {
+        for (const c of updates) registrations.add(c.id);
+        if (updates.length === calls.length) return;
+        // The measured node includes the registration. Count only its
+        // independent siblings as new work, without changing the total bill.
+        cost = estimate({ ...msg, content: msg.content.filter(b => !updates.includes(b)) });
+      }
     }
     if (msg.role === 'tool' && registrations.delete(msg.toolCallId)) return;
     if (msg.role === 'assistant' || msg.role === 'tool' || source?.kind === 'user' || source?.kind === 'dsh-lpipe-chat') {
@@ -168,7 +182,7 @@ function inspectPressure({ session, incoming = [], evs, lastLayerIdx = -1, token
     tokens += cost;
     account(msg, images, cost);
   }
-  return { stats: { tokens, budget, imageCount }, newImages, work, nudged, imageNudged, retainedSeen, criticalCount, lastCritical };
+  return { stats: { tokens, budget, imageCount }, newImages, work, comfortSeen, nudged, imageNudged, retainedSeen, criticalCount, lastCritical };
 }
 
 // Cleanup is independent of reminder pacing and may reclaim superseded layers
@@ -181,7 +195,7 @@ export function measurePressure(options) {
 export function evaluatePressure(options) {
   const { session, incoming = [], config, lastLayerIdx = -1, onDiagnostic } = options;
   if (incoming.some(msg => notice(msg.source))) return null;
-  const { stats, work, newImages, nudged, imageNudged, retainedSeen, criticalCount, lastCritical } = inspectPressure(options);
+  const { stats, work, newImages, comfortSeen, nudged, imageNudged, retainedSeen, criticalCount, lastCritical } = inspectPressure(options);
   const { tokens, budget, imageCount } = stats;
   // The surface boundary comes from verified fold receipts, not from a guess
   // based on text. Never charge the new-work quota for our own projections.
@@ -189,12 +203,14 @@ export function evaluatePressure(options) {
   const enough = work >= minimum || (lastLayerIdx < 0 && newImages > 0);
   const images = !imageNudged && newImages > 0 && imageCount >= config.imageLimit;
   let context = contextLevel(stats, config);
-  const retained = !enough && context === 2 && lastLayerIdx >= 0 && !lastCritical && !retainedSeen
+  const retained = !enough && context === 'critical' && lastLayerIdx >= 0 && !lastCritical && !retainedSeen
     && own(options.evs[lastLayerIdx]?.data?.source);
   if (!retained) {
-    if (!enough || (context === 1 && (nudged || lastCritical || retainedSeen))) context = 0;
-    // One critical escalation and at most one retry after another 5% of B.
-    if (lastCritical && (criticalCount >= 2 || tokens - lastCritical.tokens < Math.ceil(budget / 20))) context = 0;
+    if (!enough) context = null;
+    else if (context === 'critical') {
+      // One critical escalation and at most one retry after another 5% of B.
+      if (lastCritical && (criticalCount >= 2 || tokens - lastCritical.tokens < Math.ceil(budget / 20))) context = null;
+    } else if (nudged || lastCritical || retainedSeen || (context === 'comfort' && comfortSeen)) context = null;
   }
   const { level, reason } = classify(context, images);
   if (!level) return null;

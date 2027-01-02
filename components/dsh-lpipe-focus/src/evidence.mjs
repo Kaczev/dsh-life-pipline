@@ -46,21 +46,24 @@ function pictureCounts(session, evs, incoming, history) {
 // Do not spend the remaining context on a review of the context. Charge the
 // complete reminder on each attempt and fall back to the short notice.
 export function reviewNotice(state, { events, evs, lastLayerIdx, incoming, session, history, tokenMeter }) {
-  const details = [];
-  if (state.reason !== 'context') details.push(pictureCounts(session, evs, incoming, history));
-  const registrations = [...history.prepared.values()];
-  if (registrations.length || history.preparedSelection) {
-    const items = registrations.slice(-16).map(e => `${JSON.stringify(e.name.slice(0, 100).toWellFormed())} (${e.mode})`);
-    if (registrations.length > items.length) items.unshift('…');
-    if (history.preparedSelection) items.push('image selection');
-    details.push(`Registered for the next fold: ${items.join('; ')}.`);
-  }
   const estimate = msg => tokenMeter?.estimateMessage?.(msg) ?? msg.content[0].text.length;
   const budget = state.budget ?? Infinity;
-  const room = Math.min(5120, Math.floor(budget / 50), Math.floor((budget - state.tokens) / 2));
-  const make = trail => buildPressureMessage(state, [...details, trail].filter(Boolean).join('\n').replaceAll('<', '\\u003c'));
-  const short = make();
-  if (estimate(short) > room) return buildPressureMessage(state);
+  const room = Math.min(state.level === 'comfort' ? 2048 : 5120, Math.floor(budget / 50), Math.floor((budget - state.tokens) / 2));
+  const pictures = state.reason !== 'context' && pictureCounts(session, evs, incoming, history);
+  const names = [...history.prepared.values()].slice(-16).map(e => `${JSON.stringify(e.name.slice(0, 100).toWellFormed())} (${e.mode})`);
+  const make = trail => {
+    const items = history.prepared.size > names.length ? ['…', ...names] : [...names];
+    if (history.preparedSelection) items.push('image selection');
+    const registered = items.length && `Registered for the next fold: ${items.join('; ')}.`;
+    return buildPressureMessage(state, [pictures, registered, trail].filter(Boolean).join('\n').replaceAll('<', '\\u003c'));
+  };
+  let short = make();
+  // Long names should not displace the entire review on the smaller budget.
+  while (estimate(short) > room) {
+    if (!names.length) return buildPressureMessage(state);
+    names.splice(0, Math.ceil(names.length / 2));
+    short = make();
+  }
   if (!state.retained && state.reason !== 'image') {
     const span = evs.slice(lastLayerIdx + 1);
     for (const maxChars of [16384, 12288, 8192, 4096, 2048, 1024, 512]) {

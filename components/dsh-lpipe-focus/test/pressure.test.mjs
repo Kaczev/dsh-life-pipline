@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { estimateBudget, evaluatePressure, measurePressure, resolveStepBudget } from '../src/pressure.mjs';
-import { FOCUS_SOURCE_KIND } from '../src/render.mjs';
+import { buildPressureMessage, FOCUS_SOURCE_KIND } from '../src/render.mjs';
+import { reviewNotice } from '../src/evidence.mjs';
 import { DEFAULT_CONFIG as config } from '../src/config.mjs';
 
 const focus = (layer, data = {}) => ({ kind: FOCUS_SOURCE_KIND, layer, ...data });
@@ -103,7 +104,7 @@ test('model lookup failure may reuse matching capacity but not stale switch capa
     { budget: 900_000, header: agent.session.requestHeader() });
   const step = await resolveStepBudget({ ...ctx, modelSelection: targetRoute });
   assert.equal(step.budget, Infinity);
-  assert.equal(evaluatePressure(options(950_000, undefined, { ...step, session: agent.session })).level, 'elevated', 'only comfort window applies');
+  assert.equal(evaluatePressure(options(950_000, undefined, { ...step, session: agent.session })).level, 'comfort', 'only comfort window applies');
   assert.equal(evaluatePressure(options(950_000, undefined, { ...step, session: agent.session, config: { ...config, comfortTokens: 0 } })), null);
   assert.equal(logs[0].event, 'model-budget-error');
   assert.equal((await resolveStepBudget({ agent: { session: {} } })).budget, Infinity);
@@ -126,11 +127,11 @@ test('actual provider pressure, not character volume, controls the two levels', 
   assert.equal(measurePressure(args).tokens, 32_000);
 });
 
-test('the optional decimal comfort window only caps the normal reminder, not critical or recovery budgets', () => {
+test('the optional decimal comfort window leaves percentage thresholds and recovery budgets unchanged', () => {
   const pressure = (tokens, comfortTokens = 256_000) => evaluatePressure(options(tokens, undefined,
     { budget: 900_000, config: { ...config, comfortTokens } }));
   assert.equal(pressure(255_999), null);
-  assert.equal(pressure(256_000).level, 'elevated');
+  assert.equal(pressure(256_000).level, 'comfort');
   assert.equal(pressure(256_000).budget, 900_000);
   assert.equal(pressure(764_999).level, 'elevated');
   assert.equal(pressure(765_000).level, 'critical');
@@ -138,6 +139,116 @@ test('the optional decimal comfort window only caps the normal reminder, not cri
   assert.equal(pressure(630_000, 0).level, 'elevated');
   assert.equal(pressure(630_000, 640_000).level, 'elevated');
   assert.equal(pressure(765_000, 0).level, 'critical');
+});
+
+test('comfort can be deferred without forfeiting the later pressure notices or repeating on growth', () => {
+  const history = [text(1)];
+  function check(tokens) {
+    const result = evaluatePressure(options(tokens, structuredClone(history), { budget: 900_000 }));
+    if (!result) return null;
+    const notice = buildPressureMessage(result);
+    history.push(notice);
+    return notice;
+  }
+  const comfort = check(256_000);
+  assert.equal(comfort.source.level, 'comfort');
+  assert.equal(comfort.source.summary, '聚焦 · 舒适提醒');
+  assert.equal(comfort.content[0].text.replace(/\s+/g, ' '), [
+    '<system-reminder> Your working context has reached its preferred size.',
+    'Consider folding with `focus_equate`, especially if details from separate activities have accumulated.',
+    'If your current work still benefits from keeping this much context directly available, you may continue without folding.',
+    'Reconsider folding when that need passes. </system-reminder>',
+  ].join(' '));
+  assert.doesNotMatch(comfort.content[0].text, /pressure|fold soon/i);
+  assert.equal(evaluatePressure(options(256_001, [text(1)], { budget: 900_000, incoming: [comfort] })), null);
+  history.push(user(0, focus('image-selection')), text(8000));
+  assert.equal(check(320_000), null);
+  assert.equal(check(629_999), null);
+  assert.equal(check(630_000).source.level, 'elevated');
+  assert.equal(check(764_999), null);
+  assert.equal(check(765_000).source.level, 'critical');
+  assert.equal(check(809_999), null);
+  assert.equal(check(810_000).source.level, 'critical');
+  assert.equal(check(855_000), null);
+});
+
+test('only the highest crossed line fires, with no later backfill or upgrade noise on old nudges', () => {
+  const check = (tokens, notices = [], budget = 900_000) => evaluatePressure(options(tokens, [text(1), ...notices], { budget }));
+  for (const [amount, budget, level] of [[210_000, 300_000, 'elevated'], [700_000, 900_000, 'elevated'],
+    [255_000, 300_000, 'critical'], [780_000, 900_000, 'critical']]) {
+    const notice = buildPressureMessage(check(amount, [], budget));
+    assert.equal(notice.source.level, level);
+    assert.doesNotMatch(notice.content[0].text, /preferred size/);
+    assert.equal(check(256_000, [notice]), null, 'a switch to a larger budget does not re-arm comfort');
+    assert.equal(check(630_000, [notice]), null);
+  }
+  for (const old of [{}, { reason: 'context', level: 'elevated', tokens: 256_000, budget: 900_000 }]) {
+    const legacy = user(0, focus('nudge', old));
+    assert.equal(check(256_000, [legacy]), null);
+    assert.equal(check(630_000, [legacy]), null);
+    assert.equal(check(765_000, [legacy]).level, 'critical');
+  }
+  const tied = evaluatePressure(options(630_000, [text(1)], { budget: 900_000, config: { ...config, comfortTokens: 630_000 } }));
+  assert.equal(tied.level, 'elevated');
+});
+
+test('combined notices preserve the distinct image and text actions and their independent pacing', () => {
+  const check = (tokens, messages) => evaluatePressure(options(tokens, messages, { budget: 900_000 }));
+  for (const [tokens, level] of [[256_000, 'comfort'], [630_000, 'elevated'], [765_000, 'critical']]) {
+    const history = [user(40)];
+    const notice = buildPressureMessage(check(tokens, history));
+    assert.equal(notice.source.level, level);
+    assert.equal(notice.source.reason, 'both');
+    assert.match(notice.content[0].text, /Review images/);
+    if (level === 'comfort') {
+      assert.match(notice.content[0].text, /Reconsider folding when that need passes/);
+      assert.doesNotMatch(notice.content[0].text, /context pressure|Fold with `focus_equate` soon/);
+    } else assert.match(notice.content[0].text, /Fold with `focus_equate` (?:soon|before other work)/);
+    history.push(notice, user(1));
+    assert.equal(check(tokens, history), null);
+    history.push(user(40, focus('image-selection')), user(1));
+    assert.equal(check(tokens, history).reason, 'image');
+  }
+  const history = [user(40)];
+  history.push(buildPressureMessage(check(10_000, history)));
+  assert.equal(check(256_000, history).level, 'comfort');
+});
+
+test('a light review includes registration names and early history within the entire reminder budget', () => {
+  const evs = Array.from({ length: 10 }, (_, seq) => ({ ...event({ ...user(0),
+    content: [{ type: 'text', text: `stage ${seq}. ${'z'.repeat(1000)}` }] }, seq), surfaceOp: 'append' }));
+  const history = { prepared: new Map([['task', { name: 'task', mode: 'keep', text: 'Not the body.' }]]) };
+  const review = (level, tokens) => reviewNotice({ level, tokens, budget: 900_000, reason: 'context' },
+    { evs, events: evs, lastLayerIdx: -1, history }).content[0].text;
+  const light = review('comfort', 256_000);
+  const normal = review('elevated', 630_000);
+  for (const msg of [light, normal]) {
+    assert.match(msg, /Registered for the next fold: "task" \(keep\)[\s\S]+stage 0[\s\S]+stage 9/);
+    assert.doesNotMatch(msg, /Not the body/);
+  }
+  assert.ok(light.length <= 2048);
+  assert.ok(normal.length > 2048 && normal.length <= 5120);
+  assert.doesNotMatch(review('critical', 899_999), /Earlier exchanges/);
+  for (let i = 0; i < 16; i++) history.prepared.set(i, { name: `entry-${i}-${'a'.repeat(100)}`, mode: 'remember' });
+  const crowded = review('comfort', 256_000);
+  assert.ok(crowded.length <= 2048);
+  assert.match(crowded, /Registered for the next fold: …; [\s\S]+entry-15-[\s\S]+stage 0/);
+});
+
+test('registration payloads do not clear the new-work gate even when batched with an independent tool', () => {
+  const registration = { type: 'tool-call', name: 'focus_equate', id: 'register',
+    arguments: JSON.stringify({ prepare: true, keep: { note: 'a'.repeat(2400) } }) };
+  const read = { type: 'tool-call', name: 'read', id: 'read', arguments: '{}' };
+  for (const content of [[registration], [registration, read]]) {
+    const messages = [user(0, focus('memory')), { role: 'assistant', content },
+      { role: 'tool', toolCallId: 'register', content: [{ type: 'text', text: 'Registered.' }] }];
+    const args = options(256_000, messages, { budget: 900_000, lastLayerIdx: 0 });
+    args.tokenMeter.measure = () => ({ totalTokens: 256_000, nodes: [{}, { seq: 1, tokens: 2500 }] });
+    args.tokenMeter.estimateMessage = msg => msg.content.reduce((sum, b) => sum + (b.arguments ?? b.text).length, 0);
+    assert.equal(evaluatePressure(args), null);
+    args.incoming = [text(2048)];
+    assert.equal(evaluatePressure(args).level, 'comfort');
+  }
 });
 
 test('visible images include tool and incoming pictures but exclude projected and pre-marked omissions', () => {
@@ -264,6 +375,10 @@ test('a retained-heavy prefix gets one non-fold notice until enough genuine work
   const retained = evaluatePressure(options(35_000, history, state));
   assert.equal(retained.reason, 'context');
   assert.equal(retained.retained, true);
+  const withImage = buildPressureMessage(evaluatePressure(options(35_000, [...history, user(1)], state)));
+  assert.equal(withImage.source.reason, 'both');
+  assert.match(withImage.content[0].text, /Review what must stay expanded[\s\S]+Review images/);
+  assert.doesNotMatch(withImage.content[0].text, /context pressure is critical|Fold with/);
   history.push(warn(retained));
   assert.equal(evaluatePressure(options(35_000, history, state)), null);
   history.push(text(399));

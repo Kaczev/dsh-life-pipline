@@ -10,7 +10,7 @@
 
 整合包要求 DSH `>=0.3.0-rc.1`，Node.js `^22.19 || >=24`。
 
-整合包 1.0.32 引入聚焦 7.1。模型可以在约定形成时就登记，不必等到折叠长对话。正式折叠会自动带上这些记忆，并在预算内保留较早的对话线索。图片可以按用途收起和重看，文字不用跟着折叠。
+整合包 1.0.33 包含聚焦 7.1.1。模型可以随时登记约定，正式等效时再一起带入。等效层连续排列，不再夹着已失效的工具增删记录。展开聚焦工具行可以查看登记内容、原话和图片。默认到 256K 时提醒模型考虑等效；如果工作仍需要这些细节，可以继续。70% 的整理提醒和 85% 的紧迫提醒独立生效。
 
 1. 在 DSH 的插件管理中安装并启用 `dsh-life-pipline`。只需要其中几项功能时，也可以直接安装下表中的 `dsh-lpipe-*` 插件。每条管线只依赖生命核心 `dsh-life-core`，整合包可选。
 2. 打开 **设置 → Lpipe 设置**，选择一种方式绑定 LP 主对话。
@@ -50,7 +50,7 @@ Life Pipline is a set of plugins for DeepSeek Harness (DSH). Life Core binds the
 
 The aggregate package requires DSH `>=0.3.0-rc.1` and Node.js `^22.19 || >=24`.
 
-Version 1.0.32 includes Focus 7.1. The model can register commitments as they happen. The next fold automatically includes them and, when space permits, preserves clues from earlier exchanges. The model can also set images aside and recall them by purpose without folding the text.
+Version 1.0.33 includes Focus 7.1.1. The model can register commitments as they happen and carry them into the next fold. Folded memories appear together without obsolete tool changes between them. Expand a Focus row to inspect a registration or recall. At 256K tokens, Focus suggests a fold but lets work that still needs the details continue. The 70% and 85% budget reminders remain independent.
 
 1. In DSH Plugin Manager, install and enable `dsh-life-pipline`. If you only need a few features, install the corresponding `dsh-lpipe-*` plugins listed below. Each pipeline requires only `dsh-life-core`. The aggregate package is optional.
 2. Open **Settings → Lpipe 设置** and choose how to bind the LP main conversation.

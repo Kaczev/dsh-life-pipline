@@ -156,8 +156,11 @@ function collectLegacy({ evs, events, history, idle, tokens, budget, config, met
     const original = ev.data, p = original.source.projection;
     const node = measurement?.nodes?.[i];
     const size = node?.seq === ev.seq ? node.tokens : cost(original);
-    const row = { i, original, item, size, next: original,
-      projection: { archived: [...(p?.archived ?? [])], short: [...(p?.short ?? [])], omit: [...(p?.omit ?? [])], index: p?.index, ids: p?.ids } };
+    const projection = { archived: [...(p?.archived ?? [])], short: [...(p?.short ?? [])], omit: [...(p?.omit ?? [])] };
+    // Older directories can have an index without IDs. Session.append rejects explicit undefined.
+    if (p?.index !== undefined) projection.index = p.index;
+    if (p?.ids !== undefined) projection.ids = p.ids;
+    const row = { i, original, item, size, next: original, projection };
     rows.push(row);
     floor -= size;
     if (pressure && (directory || p?.index)) {

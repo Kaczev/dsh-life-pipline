@@ -2,7 +2,7 @@ import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-/** Wrap the panel body in the Host's client module envelope. */
+/** Wrap the settings and call views in the Host's client module envelope. */
 export const LOADER_ID = 'dsh-lpipe-focus';
 
 export function wrapClient(body, id = LOADER_ID) {
@@ -11,7 +11,7 @@ export function wrapClient(body, id = LOADER_ID) {
   factory: (require) => {
     var module = { exports: {} };
     var exports = module.exports;
-${body.replace(/\r\n/g, '\n')}
+${body.replace(/\r\n?/g, '\n')}
     return module.exports;
   }
 });
@@ -20,8 +20,17 @@ ${body.replace(/\r\n/g, '\n')}
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
+export async function clientSource() {
+  const [panel, model, views, style] = await Promise.all(
+    ['panel.js', 'tool-model.mjs', 'tool-views.js', 'tool-views.css'].map(file => readFile(resolve(root, 'client', file), 'utf8')),
+  );
+  // Keep the presentation model importable in tests, without a browser bundler.
+  return [panel, model.replace(/^export function /gm, 'function '), views,
+    `const FOCUS_TOOL_CSS = ${JSON.stringify(style.replace(/\r\n?/g, '\n'))};`].join('\n');
+}
+
 export async function buildClient() {
-  const body = await readFile(resolve(root, 'client/panel.js'), 'utf8');
+  const body = await clientSource();
   const output = resolve(root, 'lib/client.js');
   await mkdir(dirname(output), { recursive: true });
   const staging = `${output}.${process.pid}.tmp`;

@@ -400,9 +400,9 @@ function FocusForm({
     protectionView(protection),
     h('div', { style: { ...grid, alignItems: 'center' } },
       renderField('comfortTokens'),
-      h('div', { id: 'focus-comfort-hint', style: { ...scopeHint, color: COLORS.muted } }, '舒适窗口和整理提醒线，哪项先到就先提醒。窗口只影响普通提醒，不限制可用空间。'),
+      h('div', { id: 'focus-comfort-hint', style: { ...scopeHint, color: COLORS.muted } }, '琐事积累到这里时，提醒模型考虑等效。当前工作仍需大量上下文时可以暂缓，等不再需要时再考虑。'),
     ),
-    h('p', { id: 'focus-threshold-hint', style: { ...desc, margin: '12px 0 0' } }, '百分比以 DSH 自动压缩预算为准。达到紧迫提醒线时，提示模型先整理再继续。'),
+    h('p', { id: 'focus-threshold-hint', style: { ...desc, margin: '12px 0 0' } }, '百分比以 DSH 自动压缩预算为准。即使已有舒适提醒，到整理线仍会提醒尽快等效；到紧迫线则先等效再继续。'),
     h('div', { style: grid }, renderField('nudgePercent'), renderField('pressurePercent')),
     h('div', { style: { ...grid, alignItems: 'center' } },
       renderField('targetPercent'),
@@ -732,12 +732,16 @@ function FocusSettingsPanel({ rpcCall }) {
 }
 
 const name = 'dsh-lpipe-focus-settings';
-const inject = ['slots', 'connection'];
+const inject = ['slots', 'connection', 'locale'];
 
 function apply(ctx) {
   const rpcCall = (method, payload, signal) =>
     ctx.connection.rpc.call('/api', RPC_ENDPOINT, { method, payload: payload ?? {} }, signal);
 
+  const View = createFocusToolView(ctx.locale);
+  for (const key of ['focus_equate', 'focus_read']) {
+    ctx.slots.inject('tool.call.toolview', () => ctx.slots.register({ name: 'tool.call.toolview', key }, View));
+  }
   ctx.slots.inject(PANEL_SLOT, () =>
     ctx.slots.register(
       {

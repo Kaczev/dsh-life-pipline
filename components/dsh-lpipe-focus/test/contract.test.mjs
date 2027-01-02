@@ -20,6 +20,9 @@ const trace = (seq, id, args) => ({ seq, type: 'tool/call', data: { turn: 1, ste
 test('only named memories and images are public; legacy contracts are replay-only', async () => {
   const tool = createFocusEquateTool();
   assert.match(FOCUS_SYSTEM_PROMPT, /Some things must influence you without a reminder/);
+  assert.match(FOCUS_SYSTEM_PROMPT, /Fold when substantial context no longer needs\s+your attention\./);
+  assert.match(FOCUS_SYSTEM_PROMPT, /When context pressure is elevated, fold soon\./);
+  assert.doesNotMatch(FOCUS_SYSTEM_PROMPT, /or a pressure reminder arrives/);
   assert.match(FOCUS_SYSTEM_PROMPT, /At critical\s+context pressure, fold before continuing other work/);
   assert.match(FOCUS_SYSTEM_PROMPT, /A change of topic does not end a commitment/);
   assert.match(FOCUS_SYSTEM_PROMPT, /original experience rather than filling gaps/);

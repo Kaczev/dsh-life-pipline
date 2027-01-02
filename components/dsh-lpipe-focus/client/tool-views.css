@@ -1,0 +1,113 @@
+/* Keep the collapsed row on the host tool baseline. Only opened entries use a surface. */
+.lpf-call {
+  --lpf-ink: var(--dsw-alias-label-primary);
+  --lpf-muted: var(--dsw-alias-label-secondary);
+  --lpf-seam: var(--dsw-alias-border-l1);
+  --lpf-accent: color-mix(in srgb, var(--dsw-alias-brand-primary) 64%, var(--lpf-ink));
+  --lpf-size: var(--dsh-content-font-size-secondary, 13px);
+  --lpf-line: calc(24px + var(--dsh-content-font-delta, 0px));
+  --lpf-glyph: calc(14px + var(--dsh-content-font-delta, 0px));
+  min-width: 0; color: var(--lpf-muted); font: inherit; font-size: var(--lpf-size);
+  line-height: 1.55; overflow-wrap: anywhere; container: lpf / inline-size; width: 100%;
+}
+.lpf-call *, .lpf-call *::before { box-sizing: border-box }
+.lpf-call svg { flex: none; width: 1.22em; height: 1.22em }
+.lpf-call button {
+  appearance: none; background: transparent; padding: 0; border: 0; margin: 0;
+  color: inherit; border-radius: 6px; font: inherit; text-align: start; cursor: pointer;
+}
+.lpf-call :focus-visible { outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: 1px }
+.lpf-live { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; white-space: nowrap }
+/* Match the Host's DisclosureRow: tertiary at rest, secondary on hover.
+   The open body has its own contrast; opening it doesn't brighten the header. */
+.lpf-call .lpf-head {
+  display: flex; align-items: center; gap: 6px; min-width: 0; width: 100%;
+  min-height: var(--lpf-line); padding-inline-end: 3px; font-weight: 400;
+  line-height: var(--lpf-line); white-space: nowrap; color: var(--dsw-alias-label-tertiary);
+}
+.lpf-head > svg { width: var(--lpf-glyph); height: var(--lpf-glyph); margin-inline: 1px }
+.lpf-title, .lpf-caption { min-width: 0; overflow: hidden; text-overflow: ellipsis }
+.lpf-title { flex: 0 0 auto; max-width: 49% }
+.lpf-topic { min-width: 0; display: flex; align-items: center; gap: 4px }
+.lpf-topic::before { content: ''; width: 2px; height: 2px; margin-inline: 2px 4px; border-radius: 50%; background: var(--dsw-alias-label-caption); flex: none }
+.lpf-status, .lpf-count { flex: none; font-variant-numeric: tabular-nums }
+.lpf-call[data-state="error"] :is(.lpf-status, .lpf-problem) { color: var(--dsw-alias-state-error-primary) }
+.lpf-call[data-state="stopped"] :is(.lpf-status, .lpf-problem) { color: var(--dsw-alias-state-warn-primary) }
+.lpf-chevron { display: flex; flex: none; font-size: .86em; margin-inline-start: -2px }
+.lpf-head[aria-expanded="true"] .lpf-chevron { transform: rotate(90deg) }
+.lpf-body {
+  min-width: 0; max-width: 58em; margin: 5px 0 8px; margin-inline-start: calc(var(--lpf-glyph) + 8px);
+  border: 1px solid var(--lpf-seam); border-radius: var(--dsw-radius-lg, 10px);
+  background: var(--dsw-alias-bg-layer-1); container-type: inline-size;
+}
+.lpf-content, .lpf-problem { max-height: min(32em, 55vh); overflow: auto; scrollbar-width: thin }
+.lpf-content:empty { display: none }
+.lpf-list { margin: 0; padding: 0; list-style: none }
+.lpf-call .lpf-entry, .lpf-request, .lpf-problem { margin: 0; padding: 10px 14px }
+.lpf-entry + .lpf-entry, .lpf-list + .lpf-entry, .lpf-problem + .lpf-content { border-top: 1px solid var(--lpf-seam) }
+.lpf-line, .lpf-request { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 9px }
+.lpf-line > *, .lpf-request > * { max-width: 100%; min-width: 0 }
+.lpf-name { font-weight: 600; color: var(--lpf-ink) }
+.lpf-mode { font-size: .9em; display: inline-flex; align-items: center; gap: .4em }
+.lpf-mode::before { content: ''; width: .52em; height: .52em; border: 1px solid currentColor; border-radius: 50% }
+.lpf-mode[data-mode="keep"] { color: var(--lpf-accent) }
+.lpf-mode[data-mode="keep"]::before { background: currentColor }
+.lpf-mode[data-mode="retired"]::before { height: 1px; border: 0; border-radius: 0; background: currentColor }
+.lpf-text, .lpf-problem { white-space: pre-wrap; line-height: 1.68; user-select: text }
+.lpf-text { color: var(--lpf-ink) }
+.lpf-entry .lpf-text, .lpf-entry .lpf-links, .lpf-picture { margin-top: 5px }
+.lpf-picture { font-size: .94em; gap: 4px 7px }
+.lpf-picture code, .lpf-links { font: inherit; font-variant-numeric: tabular-nums; color: var(--lpf-muted) }
+.lpf-request { background: color-mix(in srgb, var(--lpf-accent) 5%, transparent); border-bottom: 1px solid var(--lpf-seam) }
+.lpf-passage { padding: 4px 14px }
+.lpf-passage:first-child, .lpf-request + .lpf-passage { padding-top: 10px }
+.lpf-passage:last-child { padding-bottom: 10px }
+.lpf-passage .lpf-line + .lpf-text { border-inline-start: 2px solid var(--dsw-alias-border-l2); margin-top: 4px; padding-inline-start: 10px }
+.lpf-note { padding: 0 14px 9px; font-size: .93em }
+.lpf-note:first-child { padding-top: 9px; color: var(--lpf-ink); font-size: 1em }
+.lpf-bottom { display: flex; align-items: start; gap: 8px; border-top: 1px solid var(--lpf-seam); padding: 4px 10px; font-size: .92em }
+.lpf-bottom:first-child { border-top: 0 }
+.lpf-record { min-width: 0; flex: 1 }
+.lpf-record summary, .lpf-call .lpf-inspect { cursor: pointer; padding: 3px 4px; border-radius: 5px; min-height: 26px }
+.lpf-record summary { width: fit-content; max-width: 100% }
+.lpf-record[open] summary { margin-bottom: 5px }
+.lpf-inspect { flex: none }
+.lpf-code-label { margin: 4px }
+.lpf-call pre {
+  color: var(--lpf-ink); background: var(--dsw-alias-bg-layer-2); border-radius: 6px;
+  padding: 8px; margin: 0 0 6px; width: 100%; max-height: 32vh; overflow: auto;
+  white-space: pre-wrap; overflow-wrap: anywhere; font: .98em/1.6 ui-monospace, monospace; user-select: text;
+}
+.lpf-gallery { display: flex; flex-wrap: wrap; gap: 8px; padding: 6px 14px 12px }
+.lpf-call .lpf-photo { width: 68px; max-width: 100%; text-align: center; font-size: .9em; cursor: zoom-in }
+.lpf-photo img { display: block; width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: inherit; border: 1px solid var(--lpf-seam) }
+.lpf-call .lpf-photo[aria-pressed="true"] { width: 100%; cursor: zoom-out }
+.lpf-photo[aria-pressed="true"] img { object-fit: contain; aspect-ratio: auto; max-height: 60vh }
+.lpf-unavailable { font-size: .91em }
+@container lpf (max-width: 28em) {
+  .lpf-call .lpf-head {
+    min-height: 32px; display: grid; line-height: 1.45; row-gap: 1px; padding-block: 3px;
+    grid-template-columns: auto minmax(0,1fr) minmax(0,max-content) auto;
+  }
+  .lpf-title, .lpf-status { max-width: 100%; white-space: normal; min-width: 0 }
+  .lpf-topic { grid-row: 2; grid-column: 2 / -1; font-size: .94em }
+  .lpf-topic::before { display: none }
+  .lpf-status { grid-row: 1; grid-column: 3 }
+  .lpf-chevron { grid-row: 1; grid-column: 4 }
+  .lpf-body { margin-inline-start: 0 }
+}
+@container (max-width: 340px) {
+  .lpf-call .lpf-entry, .lpf-passage, .lpf-request, .lpf-problem, .lpf-note, .lpf-gallery { padding-inline: 10px }
+  .lpf-bottom { padding-inline: 6px; flex-wrap: wrap }
+  .lpf-record[open] { flex-basis: 100% }
+}
+@media (pointer: coarse) {
+  .lpf-call .lpf-head, .lpf-record summary, .lpf-call .lpf-inspect { min-height: 44px; padding-block: 8px }
+}
+@media (hover: hover) {
+  .lpf-call button.lpf-head:hover { color: var(--dsw-alias-label-secondary) }
+  .lpf-body :is(button,summary):hover { background: var(--dsw-alias-interactive-bg-hover); color: var(--lpf-ink) }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .lpf-call .lpf-head { transition: color 100ms ease }
+}
