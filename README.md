@@ -10,7 +10,7 @@
 
 整合包要求 DSH `>=0.3.0-rc.1`，Node.js `^22.19 || >=24`。
 
-整合包 1.0.31 引入聚焦 7.0。模型可以把仍影响回复的约定留在眼前，把暂时用不到的经历按名收起。旧会话可以接着聊，不必重新开始。
+整合包 1.0.32 引入聚焦 7.1。模型可以在约定形成时就登记，不必等到折叠长对话。正式折叠会自动带上这些记忆，并在预算内保留较早的对话线索。图片可以按用途收起和重看，文字不用跟着折叠。
 
 1. 在 DSH 的插件管理中安装并启用 `dsh-life-pipline`。只需要其中几项功能时，也可以直接安装下表中的 `dsh-lpipe-*` 插件。每条管线只依赖生命核心 `dsh-life-core`，整合包可选。
 2. 打开 **设置 → Lpipe 设置**，选择一种方式绑定 LP 主对话。
@@ -50,7 +50,7 @@ Life Pipline is a set of plugins for DeepSeek Harness (DSH). Life Core binds the
 
 The aggregate package requires DSH `>=0.3.0-rc.1` and Node.js `^22.19 || >=24`.
 
-Version 1.0.31 brings in Focus 7.0. The model can keep commitments in view and set other experiences aside by name. Existing conversations remain usable.
+Version 1.0.32 includes Focus 7.1. The model can register commitments as they happen. The next fold automatically includes them and, when space permits, preserves clues from earlier exchanges. The model can also set images aside and recall them by purpose without folding the text.
 
 1. In DSH Plugin Manager, install and enable `dsh-life-pipline`. If you only need a few features, install the corresponding `dsh-lpipe-*` plugins listed below. Each pipeline requires only `dsh-life-core`. The aggregate package is optional.
 2. Open **Settings → Lpipe 设置** and choose how to bind the LP main conversation.

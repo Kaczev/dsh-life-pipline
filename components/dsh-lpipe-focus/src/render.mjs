@@ -87,7 +87,7 @@ export function memoryText(entries, events, short = [], hidden = false) {
     const name = JSON.stringify(entry.name);
     const label = entry.seq ? `${name} [${referenceLabel(entry.seq)}]` : name;
     if (entry.mode === 'retired') accounts.push(`Removed: ${name}`);
-    else if (entry.mode === 'remember' || omitted.has(entry.key)) index.push(label);
+    else if (entry.mode === 'remember' || omitted.has(entry.key) || (!entry.seq && !entry.text)) index.push(label);
     else if (entry.seq) {
       expanded.push(label);
       for (const n of entry.seq) originals.add(n);
@@ -107,7 +107,7 @@ export function memoryText(entries, events, short = [], hidden = false) {
 export function buildMemoryMessage(batch, events, now, carry) {
   const view = carry?.entries.length ? { keys: carry.entries.map(e => e.key), short: carry.short } : undefined;
   return createFocusUserMessage({
-    text: memoryText([...(carry?.entries ?? []), ...batch.entries], events, carry?.short),
+    text: memoryText([...(carry?.entries ?? []), ...(batch.applied ?? []), ...batch.entries], events, carry?.short) || '<folded/>',
     source: { kind: FOCUS_SOURCE_KIND, layer: 'memory', ...batch, ...(view && { carry: view }), createdAt: now },
   });
 }
@@ -153,6 +153,17 @@ export function withContinuity(tail, rows) {
   return tail ? { ...tail, source, content: [...tail.content, { type: 'text', text }] } : createFocusUserMessage({ text, source });
 }
 
+// Automatic history is a replaceable tail, never part of a memory source.
+// The two optional text blocks flank the image legend and attachment blocks.
+export function evidenceTail(base, legend, trail, rows = []) {
+  if (!legend && !trail?.text) return withContinuity(base, rows);
+  const source = { ...(base?.source ?? { kind: FOCUS_SOURCE_KIND, layer: 'continuity' }),
+    ...(trail?.text && { trailSeqs: trail.seqs }), ...(legend && { legend: true }) };
+  const content = [trail?.text, legend].filter(Boolean).map(text => ({ type: 'text', text }));
+  for (const block of base?.content ?? []) if (block.text !== '<images-updated/>') content.push(block);
+  return withContinuity({ id: randomUUID(), role: 'user', source, content }, rows);
+}
+
 // Only the view changes on collection. Never infer a layer or a quote from its displayed text.
 export function projectedText(batch, events, retired, projection = {}) {
   const archived = new Set(projection.archived), short = new Set(projection.short);
@@ -186,14 +197,14 @@ export function buildFocusLayerMessage(args, now = Date.now(), events, retired) 
   });
 }
 
-export function buildPressureMessage(state) {
+export function buildPressureMessage(state, details = '') {
   const critical = state.level === 'critical';
   const subject = state.reason === 'both' ? 'context and image' : state.reason;
   const action = state.retained ? 'Retained content accounts for most of the pressure. Review what must stay expanded rather than folding the same history again.'
     : state.reason === 'image' ? 'Review images with `focus_equate`. An image-only update leaves the conversation intact.'
     : critical ? 'Call `focus_equate` before other work.' : 'Fold with `focus_equate` soon.';
   return createFocusUserMessage({
-    text: `<system-reminder>\nFocus reminder: ${subject} pressure is ${state.level}. ${action}\n</system-reminder>`,
+    text: `<system-reminder>\nFocus reminder: ${subject} pressure is ${state.level}. ${action}${details ? `\n${details}` : ''}\n</system-reminder>`,
     source: {
       ...state,
       kind: FOCUS_SOURCE_KIND,

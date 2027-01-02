@@ -9,12 +9,12 @@ export function historyIndex(ids) {
 
 // A checkpoint may leave a raw tail. Recovery is a reminder, never a new
 // boundary. Re-emit only missing accounts and a small directory, not quotes.
-export function recoveryNotice(events, evs, incoming, session, { tokenMeter, budget } = {}) {
+export function recoveryNotice(events, evs, incoming, session, { tokenMeter, budget, history } = {}) {
   const checkpoint = evs.findLast(ev => ev?.type === 'user/message' && ev.data.source?.kind === 'compact-checkpoint');
   if (!checkpoint) return;
   const seen = msg => msg?.source?.kind === FOCUS_SOURCE_KIND && msg.source.recovered === checkpoint.seq;
   if (incoming.some(seen) || events.some(e => e.seq > checkpoint.seq && e.type === 'user/message' && seen(e.data))) return;
-  const h = collectFocusHistory(events, Infinity, session);
+  const h = history ?? collectFocusHistory(events, Infinity, session);
   const visible = new Set(), messages = [];
   for (const ev of evs) {
     const item = h.visibleLayers.get(ev.seq);

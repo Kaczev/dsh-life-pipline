@@ -1,10 +1,30 @@
 import { randomUUID } from 'node:crypto';
 import { FOCUS_SOURCE_KIND, buildTodoMessage } from './render.mjs';
+import { rewindTargets, sourceNumbers } from './sources.mjs';
 
 const legacyId = /^I[1-9][0-9]*$/;
 const digest = /^(?:sha256:)?([a-f0-9]{8,64})$/i;
-export const isImageId = id => typeof id === 'string' && (legacyId.test(id) || digest.test(id));
+const canonical = /^sha256:[a-f0-9]{64}$/;
+const position = /^#(0|[1-9][0-9]*)\.([1-9][0-9]*)$/;
+export function pictureSourceSeq(value) {
+  const parts = typeof value === 'string' && position.exec(value);
+  if (parts && Number.isSafeInteger(+parts[1]) && Number.isSafeInteger(+parts[2])) return +parts[1];
+}
+export const isImageId = id => typeof id === 'string' && (legacyId.test(id) || digest.test(id) || pictureSourceSeq(id) !== undefined);
 const messageOf = ev => ev.type === 'user/message' ? ev.data : ev.type === 'tool/result' ? ev.data.message : undefined;
+
+function pairedResult(ev, msg, call) {
+  if (!call || msg.role !== 'tool' || msg.source?.kind !== 'tool' || !msg.toolCallId || msg.source.callId !== msg.toolCallId
+    || ev.data.error || msg.isError || ev.data.interrupted || ev.data.turn !== call.data.turn || ev.data.step !== call.data.step
+    || !Number.isSafeInteger(ev.data.turn) || !Number.isSafeInteger(ev.data.step) || !Number.isSafeInteger(call.seq)
+    || call.seq >= ev.seq || typeof call.data.name !== 'string' || !call.data.name || ['focus_equate', 'focus_read'].includes(call.data.name)
+    || Array.isArray(ev.data.meta?.focusRecallImages)) return false;
+  if (ev.sourceEventSeqs && call.type === 'tool/call') {
+    for (const seq of sourceNumbers(ev)) if (seq === call.seq) return true;
+    return false;
+  }
+  return true;
+}
 
 // A text-only Imagen result has no image blocks. Require its original, owned
 // receipt and ordered metadata together. Never look up arbitrary hashes on disk.
@@ -15,8 +35,7 @@ function textOnlyRefs(ev, msg, calls, session) {
   let record;
   if (ev.type === 'tool/result') {
     const call = calls.get(msg.toolCallId);
-    if (!call || msg.role !== 'tool' || source?.kind !== 'tool' || source.callId !== msg.toolCallId || data.error || msg.isError
-      || call.data.turn !== data.turn || call.data.step !== data.step || (ev.sourceEventSeqs && !ev.sourceEventSeqs.includes(call.seq))) return [];
+    if (call?.type !== 'tool/call' || !['imagen_generate', 'imagen_task'].includes(call.data.name) || !pairedResult(ev, msg, call)) return [];
     record = data.meta;
     if (record?.status !== 'completed' || record.frames) return [];
   } else {
@@ -65,6 +84,58 @@ export class ImageCatalog {
   #messages = new Map();
   #legacy = new Map();
   #calls = new Map();
+  #sources = new Map();
+  #locations = new Map();
+  #withdrawn = new Set();
+
+  // A reference identifies one original occurrence, not a position in the
+  // current image projection. Multiple occurrences can share the same bytes.
+  sourcesAt(seq) { return this.#sources.get(seq) ?? []; }
+  sourcesOf(id) { return [...(this.#locations.get(id) ?? [])]; }
+  sourceOf(id) { return this.#locations.get(id)?.values().next().value; }
+
+  // Keep the caller's interval boundaries: an intervening tool result is not
+  // in the flattened list of speech, and two singleton references are not a range.
+  *sourcesIn(refs, before = Infinity) {
+    const ranges = refs.map(ref => Array.isArray(ref) ? ref : [ref, ref]).sort(([a], [b]) => a - b);
+    let index = 0, last = -1;
+    for (const [seq, rows] of this.#sources) {
+      if (seq >= before) break;
+      while (index < ranges.length && ranges[index][0] <= seq) last = Math.max(last, ranges[index++][1]);
+      if (seq <= last) yield* rows;
+    }
+  }
+
+  #record(seq, refs) {
+    if (!Number.isSafeInteger(seq) || seq < 0 || this.#sources.has(seq)) return;
+    const rows = [];
+    for (const [i, ref] of refs.entries()) {
+      const id = ref?.attachmentId;
+      if (typeof id !== 'string' || !canonical.test(id)) continue;
+      const source = `#${seq}.${i + 1}`;
+      if (!this.#locations.has(id)) {
+        this.#locations.set(id, new Set());
+        this.byId.set(id, ref);
+        this.#withdrawn.delete(id);
+      }
+      this.#locations.get(id).add(source);
+      rows.push(Object.freeze({ source, id }));
+    }
+    if (rows.length) this.#sources.set(seq, Object.freeze(rows));
+  }
+
+  #withdraw(seq) {
+    for (const { source, id } of this.sourcesAt(seq)) {
+      const locations = this.#locations.get(id);
+      locations.delete(source);
+      if (!locations.size) {
+        this.#locations.delete(id);
+        this.byId.delete(id);
+        this.#withdrawn.add(id);
+      }
+    }
+    this.#sources.delete(seq);
+  }
 
   #bind(label, id) {
     if (!this.#legacy.has(label)) this.#legacy.set(label, id);
@@ -72,26 +143,41 @@ export class ImageCatalog {
   }
 
   observe(ev, session) {
+    if (ev.type === 'assistant/message') {
+      // Some seeds retain the assistant block but not the tool/call trace.
+      const msg = ev.data?.message;
+      if (!ev.data?.interrupted && msg?.role === 'assistant' && msg.source?.kind === 'model' && Array.isArray(msg.content)) {
+        for (const block of msg.content) if (block?.type === 'tool-call' && block.id) {
+          this.#calls.set(block.id, { seq: ev.seq, type: ev.type, data: { turn: ev.data.turn, step: ev.data.step, name: block.name } });
+        }
+      }
+      return [];
+    }
     if (ev.type === 'tool/call') {
-      if (['imagen_generate', 'imagen_task'].includes(ev.data?.name)) this.#calls.set(ev.data.callId, ev);
-      else this.#calls.delete(ev.data?.callId);
+      if (ev.data?.callId) this.#calls.set(ev.data.callId, ev);
+      return [];
+    }
+    if (ev.type === 'user/message' && ev.data?.source?.kind === 'dsh-rewind') {
+      for (const seq of rewindTargets(ev)) this.#withdraw(seq);
       return [];
     }
     const msg = messageOf(ev);
     if (!Array.isArray(msg?.content)) return [];
-    const ids = [];
-    for (const block of msg.content) {
-      if (block?.type !== 'image' || !block.attachment?.attachmentId) continue;
-      const id = block.attachment.attachmentId;
-      if (!this.byId.has(id)) this.byId.set(id, block.attachment);
-      ids.push(id);
+    const refs = msg.content.filter(b => b?.type === 'image').map(b => b.attachment);
+    const ids = refs.map(ref => ref?.attachmentId).filter(Boolean);
+    const original = ev.surfaceOp === 'append' && (ev.type === 'user/message'
+      ? msg.role === 'user' && msg.source?.kind === 'user' : pairedResult(ev, msg, this.#calls.get(msg.toolCallId)));
+    if (original && ids.length) this.#record(ev.seq, refs);
+    // Keep 7.0 attachment selection for already materialized or detached
+    // blocks, but never make those a new source or revive a withdrawn ID.
+    for (const ref of refs) {
+      const id = ref?.attachmentId;
+      if (typeof id === 'string' && id && !this.byId.has(id) && !this.#withdrawn.has(id)) this.byId.set(id, ref);
     }
     if (!ids.length && (ev.data.meta?.images || msg.source?.kind === 'imagen-task')) {
       const own = seq => Number.isSafeInteger(seq) && (session?.isOwnSeq?.(seq) ?? seq >= (session?.inheritedEventCount ?? 0));
       if (own(ev.seq) && (ev.type !== 'tool/result' || own(this.#calls.get(msg.toolCallId)?.seq))) {
-        for (const ref of textOnlyRefs(ev, msg, this.#calls, session)) {
-          if (!this.byId.has(ref.attachmentId)) this.byId.set(ref.attachmentId, ref);
-        }
+        this.#record(ev.seq, textOnlyRefs(ev, msg, this.#calls, session));
       }
     }
     if (ev.type === 'tool/result') this.#calls.delete(msg.toolCallId);
@@ -109,6 +195,12 @@ export class ImageCatalog {
   }
 
   resolve(value) {
+    const seq = pictureSourceSeq(value);
+    if (seq !== undefined) {
+      const source = this.sourcesAt(seq).find(item => item.source === value);
+      if (!source) throw new ImageReferenceError(`Unknown or withdrawn image ${value} in this session.`);
+      return source.id;
+    }
     const prefix = digest.exec(value)?.[1].toLowerCase();
     if (prefix) {
       const matches = [...this.byId.keys()].filter(id => /^sha256:[0-9a-f]{64}$/.test(id) && id.startsWith(`sha256:${prefix}`));
@@ -122,7 +214,7 @@ export class ImageCatalog {
         } while (size < 64 && new Set(choices).size < matches.length);
         throw new ImageReferenceError(`Ambiguous image ${value}. Use one of: ${choices.join(', ')}.`);
       }
-    } else if (this.#legacy.get(value)) return this.#legacy.get(value);
+    } else if (this.byId.has(this.#legacy.get(value))) return this.#legacy.get(value);
     throw new ImageReferenceError(`Unknown image ${value} in this session.`);
   }
 
@@ -150,12 +242,37 @@ export class ImageCatalog {
   }
 }
 
+export function visibleImageIds(session, events = [], includeEvent = () => true) {
+  const visible = new Set();
+  const include = msg => {
+    if (!Array.isArray(msg?.content)) return;
+    for (const b of msg.content) if (b?.type === 'image' && !b.offloaded && b.attachment?.attachmentId) {
+      visible.add(b.attachment.attachmentId);
+    }
+  };
+  if (session?.surface?.nodes && session.deriveEventMessage) {
+    for (const seq of session.surface.nodes) {
+      const ev = session.eventAt?.(seq) ?? (events[seq]?.seq === seq ? events[seq] : events.find(e => e.seq === seq));
+      if (ev && includeEvent(ev) && messageOf(ev)?.content?.some?.(b => b?.type === 'image')) include(session.deriveEventMessage(ev));
+    }
+  } else if (session?.deriveMessages) {
+    for (const msg of session.deriveMessages()) include(msg);
+  } else if (session?.surface?.nodes) {
+    const nodes = new Set(session.surface.nodes);
+    for (const ev of events) if (nodes.has(ev.seq) && includeEvent(ev)) include(messageOf(ev));
+  }
+  return visible;
+}
+
 // Pass only the nodes that will survive this fold. Keep the earliest selected
 // occurrence in place to preserve the longest possible prefix. Offloading is
 // permanent per occurrence, not per attachment; a later selection can add a
 // fresh block without rewriting the event or reviving an old occurrence.
-export function planImageSelection(session, evs, ids, { sessions } = {}) {
+export function planImageSelection(session, evs, ids, { sessions, touched } = {}) {
   const missing = new Set(ids);
+  // An incremental update owns only the requested and touched references.
+  // A flat selection (no touched set) still owns the full visual context.
+  const managed = touched && new Set([...touched, ...ids]);
   const targets = [];
   for (const ev of evs) {
     const msg = messageOf(ev);
@@ -168,7 +285,8 @@ export function planImageSelection(session, evs, ids, { sessions } = {}) {
       if (block?.type !== 'image') continue;
       // DSH counts all images, including earlier omissions, but rejects a
       // second offload of an already omitted occurrence.
-      if (block.offloaded !== true && !missing.delete(block.attachment?.attachmentId)) imageIndexes.push(index);
+      const id = block.attachment?.attachmentId;
+      if ((!managed || managed.has(id)) && block.offloaded !== true && !missing.delete(id)) imageIndexes.push(index);
       index++;
     }
     if (imageIndexes.length) targets.push({ seq: ev.seq, imageIndexes });

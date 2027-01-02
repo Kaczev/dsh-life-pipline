@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { ImageCatalog, imageUpdateMessage, planImageSelection, referenceMessage, verifySelection } from '../src/images.mjs';
+import { ImageCatalog, imageUpdateMessage, planImageSelection, referenceMessage, verifySelection, visibleImageIds } from '../src/images.mjs';
 
 const id = key => `sha256:${key.repeat(64)}`;
 const image = key => ({ type: 'image', attachment: {
@@ -75,6 +75,17 @@ test('normal folds never offload replaced nodes or duplicate a reference retaine
   assert.throws(() => imageUpdateMessage([id('f')], [id('f')], catalog), /Unknown image/);
 });
 
+test('incremental picks offload only touched or duplicate selected occurrences, preserving neighboring photos and indexes', () => {
+  const { user, tool } = fixture();
+  const touched = new Set([id('c')]);
+  const plan = planImageSelection(projected(), [user, tool], [id('b')], { ...runtime, touched });
+  assert.deepEqual(plan, { inputs: [['image/offload', { targets: [{ seq: user.seq, imageIndexes: [2] }, { seq: tool.seq, imageIndexes: [0] }] }]], missing: [] });
+  const after = projected(...plan.inputs[0][1].targets);
+  assert.deepEqual(visible([user, tool].map(e => after.deriveEventMessage(e))), ['a', 'b', 'd'].map(id));
+  assert.deepEqual(planImageSelection(after, [user, tool], [], { touched }), { inputs: [], missing: [] });
+  assert.deepEqual([...touched], [id('c')]);
+});
+
 test('an unavailable native projection rejects independent removal, not additions or already omitted images', () => {
   const { user } = fixture();
   assert.throws(() => planImageSelection({}, [user], [], runtime), /cannot offload/);
@@ -116,4 +127,71 @@ test('verification checks count, bytes, raster policy, modality, storage integri
   await verify({ maxImagesPerMessage: 2, maxMessageImageBytes: 202, maxImageBytes: 101, maxImagePixels: 600, maxImageDimension: 30, mediaTypes: ['image/png'] });
   assert.deepEqual(reads, ids);
   await assert.rejects(verifySelection([ids[0]], catalog, { async readImage() { controller.abort(Error('cancel')); } }, signal), /cancel/);
+});
+
+test('original positions count image slots, survive unrelated edits, and forget only withdrawn occurrences', () => {
+  const { user } = fixture();
+  const catalog = new ImageCatalog();
+  const event = { ...user, surfaceOp: 'append' };
+  event.data.content.unshift({ type: 'file' }, { type: 'image', attachment: {} });
+  catalog.observe(event);
+  catalog.observe({ ...event, seq: 4, data: { ...event.data, content: [{ ...image('a'), offloaded: true }] } });
+  assert.deepEqual(catalog.sourcesAt(2), ['a', 'b', 'c'].map((key, i) => ({ source: `#2.${i + 2}`, id: id(key) })));
+  assert.deepEqual(catalog.sourcesOf(id('a')), ['#2.2', '#4.1']);
+  assert.equal(catalog.resolve('#2.3'), id('b'));
+  assert.equal(catalog.sourceOf(id('a')), '#2.2');
+  const replacement = { seq: 5, type: 'user/message', surfaceOp: { op: 'replace', startSeq: 2, endSeq: 3 },
+    sourceEventSeqs: [[2, 3]], data: { ...user.data, source: { kind: 'dsh-lpipe-focus' } } };
+  catalog.observe(replacement);
+  assert.deepEqual(catalog.sourcesAt(5), []);
+  assert.equal(catalog.sourceOf(id('a')), '#2.2');
+  catalog.observe({ ...replacement, seq: 6, data: { source: { kind: 'dsh-rewind' }, content: [] } });
+  assert.deepEqual(catalog.sourcesAt(2), []);
+  assert.equal(catalog.sourceOf(id('a')), '#4.1');
+  assert.equal(catalog.resolve('#4.1'), id('a'));
+  catalog.observe({ ...replacement, seq: 7 });
+  for (const ref of ['#2.2', '#4.0', '#04.1', '#4.02', '#4.1.1', 'bbbbbbbb']) assert.throws(() => catalog.resolve(ref), /Unknown/);
+});
+
+test('source index includes verified tool results, never recall outputs, malformed pairs, injections or failed results', () => {
+  const { user, tool } = fixture(), catalog = new ImageCatalog();
+  const observe = (seq, name, extra = {}) => {
+    catalog.observe({ seq: seq - 1, type: 'tool/call', data: { turn: 1, step: 1, callId: 'read', name } });
+    catalog.observe({ ...tool, seq, sourceEventSeqs: [seq - 1], surfaceOp: 'append', data: { ...tool.data, ...extra } });
+  };
+  catalog.observe({ ...user, surfaceOp: 'append', data: { ...user.data, source: { kind: 'runtime-context' } } });
+  observe(6, 'read_image');
+  observe(9, 'focus_read');
+  observe(12, 'other', { meta: { focusRecallImages: [id('b'), id('d')] } });
+  observe(15, 'read_image', { error: { code: 'NO_FILE' } });
+  observe(18, 'read_image', { step: 5 });
+  catalog.observe({ ...tool, seq: 20, surfaceOp: 'append' });
+  assert.deepEqual(catalog.sourcesAt(6), [{ source: '#6.1', id: id('b') }, { source: '#6.2', id: id('d') }]);
+  assert.deepEqual(catalog.sourcesOf(id('b')), ['#6.1']);
+  for (const seq of [2, 9, 12, 15, 18, 20]) assert.deepEqual(catalog.sourcesAt(seq), []);
+});
+
+test('owned Imagen text-only results retain ordered attachment positions and cross-session metadata is excluded', () => {
+  const { tool } = fixture(), catalog = new ImageCatalog();
+  const session = { id: 'session' };
+  const summary = { status: 'completed', task_id: 'task', images: ['aaaaaaaa', 'bbbbbbbb'] };
+  const source = { ...summary, kind: 'imagen-task', form: 'notice', session_id: session.id, images: [image('a').attachment, image('b').attachment] };
+  const content = [text(JSON.stringify(summary))];
+  catalog.observe({ type: 'tool/call', seq: 3, data: { turn: 1, step: 1, callId: 'read', name: 'imagen_generate' } }, session);
+  catalog.observe({ ...tool, surfaceOp: 'append', sourceEventSeqs: [[3, 3]], data: { ...tool.data, meta: source, message: { ...tool.data.message, content } } }, session);
+  const notice = { type: 'user/message', surfaceOp: 'append', seq: 8, data: { role: 'user', source, content } };
+  catalog.observe(notice, session);
+  catalog.observe({ ...notice, seq: 10 }, { id: 'elsewhere' });
+  assert.deepEqual(catalog.sourcesOf(id('a')), ['#6.1', '#8.1']);
+  assert.deepEqual(catalog.sourcesOf(id('b')), ['#6.2', '#8.2']);
+  assert.deepEqual(catalog.sourcesAt(10), []);
+  assert.equal(catalog.resolve('#8.2'), id('b'));
+});
+
+test('image visibility is determined from the live projection rather than remembered requests', () => {
+  const { user, tool } = fixture();
+  const session = { ...projected({ seq: 2, imageIndexes: [1, 2] }, { seq: 6, imageIndexes: [1] }), surface: { nodes: [2, 6] } };
+  assert.deepEqual([...visibleImageIds(session, [user, tool])], ['a', 'b'].map(id));
+  assert.deepEqual([...visibleImageIds({ deriveMessages: () => [session.deriveEventMessage(user)] })], [id('a')]);
+  assert.deepEqual([...visibleImageIds({}, [user, tool])], []);
 });

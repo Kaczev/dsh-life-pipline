@@ -29,11 +29,16 @@ test('only named memories and images are public; legacy contracts are replay-onl
   assert.ok(!Object.hasOwn(tool.output.schema.properties, 'recentDialogue'));
   assert.equal(tool.parameters.required, undefined);
   assert.equal(tool.parameters.additionalProperties, false);
-  assert.deepEqual(Object.keys(tool.parameters.properties), ['keep', 'remember', 'images']);
+  assert.deepEqual(Object.keys(tool.parameters.properties), ['keep', 'remember', 'images', 'prepare']);
+  assert.deepEqual(tool.parameters.properties.images.oneOf.map(t => t.type), ['object', 'array']);
+  assert.match(FOCUS_SYSTEM_PROMPT, /Earlier experiences may still shape/);
+  assert.match(tool.description, /review the entire span/);
+  assert.equal(tool.isConcurrencySafe({ prepare: true }), true);
+  for (const args of [{}, { prepare: false }, { prepare: 1 }, { images: [] }]) assert.equal(tool.isConcurrencySafe(args), false);
   const entry = { id: 'task-1', context: 'Done.' };
   assert.equal((await tool.execute({ keep: { '独立的记忆 🌱': 'Done.' } })).key, 'm1');
   for (const args of [legacy('old'), { context: 'Done.', outstanding: [] }, { threads: [] }, { threads: [entry] },
-    {}, { keep: {}, remember: {} }, { keep: [] }, { remember: { a: false } }, { keep: { a: true } }, { remember: { a: null } },
+    {}, { prepare: true }, { prepare: 1, keep: { a: 'Invalid.' } }, { keep: {}, remember: {} }, { keep: [] }, { remember: { a: false } }, { keep: { a: true } }, { remember: { a: null } },
     { keep: { '': 'Bad' } }, { keep: { a: ' ' } }, { keep: { a: 'Updated' }, remember: { a: true } },
     { threads: [{ id: 'task', pending: 'New.' }] }, { threads: [entry], supersedes: [] }]) {
     await assert.rejects(tool.execute(args), { code: 'INVALID_ARGS' });
@@ -146,6 +151,41 @@ test('replay requires a single identified call, matching trace and successful re
     [call(0, 'a', a), receipt(1, 'a', { message: { toolCallId: 'a', isError: true } })],
     [call(0, 'a', a), user(1, { kind: 'user' }), receipt(2, 'a')],
   ]) assert.equal(collectFocusHistory(events).checkpoints.size, 0);
+});
+
+test('a registration may share a batch but only a successful matching receipt can establish it', async () => {
+  const args = { prepare: true, keep: { rule: 'Keep the agreed pace.' } };
+  const assistant = call(0, 'prep', args);
+  assistant.data.message.content.unshift({ type: 'tool-call', name: 'read', id: 'read', arguments: '{}' });
+  const other = trace(1, 'read', {});
+  other.data.name = 'read';
+  const done = receipt(4, 'prep', { meta: { focusVersion: 71 } });
+  const batch = [assistant, other, trace(2, 'prep', args), receipt(3, 'read', { error: 'independent failure' }), done];
+  const tool = createFocusEquateTool();
+  const run = events => tool.execute(args, { agent: { session: { events } } });
+  const out = await run(batch.slice(0, -1));
+  assert.deepEqual(tool.output.presentationMeta(args, out), done.data.meta);
+  const ok = collectFocusHistory(batch);
+  assert.equal(ok.prepared.get('rule').text, args.keep.rule);
+  assert.equal(ok.current.get('rule'), ok.prepared.get('rule'));
+  assert.equal(ok.checkpoints.size, 0);
+  assert.equal(ok.displayed.size, 0);
+  for (const change of [
+    log => log.pop(), log => log.splice(2, 1), log => delete log[4].data.meta,
+    log => log[4].data.meta.focusVersion = 99, log => log[0].data.interrupted = true,
+    log => log[4].data.step++, log => log[4].data.turn++, log => log[4].data.message.isError = true,
+    log => log[4].data.error = { code: 'CANCELLED' }, log => log[4].data.message.source.callId = 'other',
+    log => log[2].data.arguments = '{}', log => log[1].data.name = 'other', log => log[2].data.callId = 'wrong',
+    log => log[0].data.message.content[0].name = 'focus_equate', log => log[0].data.message.content[0].id = 'prep',
+    log => log.push({ ...user(5, { kind: 'dsh-rewind' }), surfaceOp: { op: 'replace' }, sourceEventSeqs: [[0, 4]] }),
+  ]) {
+    const log = structuredClone(batch);
+    change(log);
+    assert.equal(collectFocusHistory(log).current.size, 0, String(change));
+  }
+  const invalid = structuredClone(assistant);
+  invalid.data.message.content[0].name = 'focus_equate';
+  await assert.rejects(run([invalid]), /alone/);
 });
 
 function appendBatch(events, ...threads) {

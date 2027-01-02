@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { activeGroups, buildAnchorMessage, createFocusUserMessage, FOCUS_SOURCE_KIND, memoryText, projectedText } from './render.mjs';
 import { historyIndex } from './archive.mjs';
+import { evidenceReleases } from './evidence.mjs';
 
 const threadOf = layer => layer.id ?? 'legacy';
 const parts = row => row.item.layer?.threads ?? (row.item.layer ? [row.item.layer] : []);
@@ -24,11 +25,13 @@ function render(row, events, retired) {
 // Keep the v4–6 collector for sessions that have never written a named memory.
 // Once migrated, a free-text account is never a candidate for age-based eviction.
 export function planCollection(options) {
-  if (options.history.memories?.some(e => !e.legacy)) return collectMemories(options);
+  if (options.history.memories?.some(e => !e.legacy) || options.history.selectionSeq !== undefined
+    || options.evs.some(e => e.data?.meta?.focusRecallImages || e.data?.source?.fold === true)) return collectMemories(options);
   return collectLegacy(options);
 }
 
-function collectMemories({ evs, events, history, idle, tokens, budget, config, meter, measurement }) {
+function collectMemories(options) {
+  const { evs, events, history, idle, tokens, budget, config, meter, measurement } = options;
   const pressure = Number.isFinite(budget) && tokens >= budget;
   if (!pressure && !idle) return;
   const target = Math.floor(budget * (config.targetPercent ?? 40) / 100);
@@ -72,15 +75,15 @@ function collectMemories({ evs, events, history, idle, tokens, budget, config, m
     run.original += node?.seq === ev.seq ? node.tokens : cost(ev.data);
     run.hidden ||= item.hidden || ev.data.source.view?.hidden === true;
     for (const entry of item.entries) {
-      if (history.current.get(entry.name) !== entry || seen.has(entry.key)) {
+      if ((history.displayed ?? history.current).get(entry.name)?.key !== entry.key || entry.mode === 'retired' || seen.has(entry.key)) {
         removedKeys.push(entry.key);
         continue;
       }
       seen.add(entry.key);
       run.entries.push(entry);
       if (item.short.includes(entry.key)) run.short.add(entry.key);
-      if (entry.seq && entry.mode === 'keep' && !run.short.has(entry.key)) actions.push({ run, entry, tier: 1 });
-      if (entry.seq || entry.mode === 'remember' || item.short.includes(entry.key)) actions.push({ run, entry, tier: 2 });
+      if (entry.seq && entry.mode === 'keep' && !run.short.has(entry.key)) actions.push({ run, entry, tier: 3 });
+      if (entry.seq || entry.mode === 'remember' || item.short.includes(entry.key)) actions.push({ run, entry, tier: 4 });
     }
   }
   function renderRun(run) {
@@ -94,25 +97,21 @@ function collectMemories({ evs, events, history, idle, tokens, budget, config, m
     run.size = cost(run.msg);
     after += run.size - run.original;
   }
+  let inputs = [], images = 0;
   if (pressure && after > target) {
-    // Only the replaceable last, automatic block can be released. In
-    // particular never reattach a projected image while removing that block.
-    for (const [i, ev] of evs.entries()) {
-      if (after <= target || ev.type !== 'user/message') continue;
-      const { source, content } = ev.data;
-      if (source?.kind !== FOCUS_SOURCE_KIND || !['references', 'continuity'].includes(source.layer)
-        || !source.recentSeqs?.length || content.at(-1)?.type !== 'text') continue;
-      if (source.layer === 'references' && events.some(e => e.type === 'image/offload' && e.data.targets.some(t => t.seq === ev.seq))) continue;
-      const { recentSeqs, ...rest } = source;
-      const msg = content.length > 1 ? { id: randomUUID(), role: 'user', content: content.slice(0, -1), source: rest }
-        : createFocusUserMessage({ text: '<folded/>', source: rest });
-      const saved = cost(ev.data) - cost(msg);
-      if (saved > 0) { after -= saved; spans.push({ start: i, end: i, msg }); }
-    }
-    for (const { run, entry, tier } of actions.sort((a, b) => a.tier - b.tier)) {
+    const evidence = evidenceReleases(options);
+    actions.push(...evidence.actions);
+    const position = a => a.run?.start ?? a.row.i;
+    for (const action of actions.sort((a, b) => a.tier - b.tier || position(a) - position(b))) {
       if (after <= target) break;
+      const { run, entry, tier } = action;
+      if (!run) {
+        after -= evidence.release(action);
+        if (action.block) images++;
+        continue;
+      }
       const candidate = { ...run, short: new Set(run.short) };
-      if (tier === 1) candidate.short.add(entry.key);
+      if (tier === 3) candidate.short.add(entry.key);
       else {
         candidate.entries = run.entries.filter(e => e !== entry);
         candidate.short.delete(entry.key);
@@ -122,17 +121,18 @@ function collectMemories({ evs, events, history, idle, tokens, budget, config, m
       candidate.size = cost(candidate.msg);
       if (candidate.size >= run.size) continue;
       after += candidate.size - run.size;
-      (tier === 1 ? shortened : archived).push(entry.key);
+      (tier === 3 ? shortened : archived).push(entry.key);
       Object.assign(run, candidate);
     }
+    inputs = evidence.finish(spans);
   }
   for (const { start, end, msg, original, size } of runs) {
     if (start === end && msg.content[0].text === evs[start].data.content[0].text) { after += original - size; continue; }
     spans.push({ start, end, msg });
   }
   const net = tokens - after;
-  if (!spans.length || (pressure ? net <= 0 || after >= budget : net < 128)) return;
-  return { spans: spans.sort((a, b) => a.start - b.start), stats: { reason: pressure ? 'threshold' : 'idle', removedKeys, shortened, archived, net } };
+  if ((!spans.length && !inputs.length) || (pressure ? net <= 0 || after >= budget : net < 128)) return;
+  return { inputs, spans: spans.sort((a, b) => a.start - b.start), stats: { reason: pressure ? 'threshold' : 'idle', removedKeys, shortened, archived, images, net } };
 }
 
 function collectLegacy({ evs, events, history, idle, tokens, budget, config, meter, measurement }) {

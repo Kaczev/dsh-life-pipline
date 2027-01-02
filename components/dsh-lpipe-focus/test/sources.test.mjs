@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { buildSeqNotice, quoteSpeech, resolveSpeech, speech } from '../src/sources.mjs';
+import { buildSeqNotice, experience, quoteSpeech, resolveSpeech, rewindTargets, rewoundSeqs, speech } from '../src/sources.mjs';
 import { buildAnchorMessage, buildFocusLayerMessage, buildMemoryMessage } from '../src/render.mjs';
 import { createRecallTool } from '../src/recall.mjs';
 import { validateFocusEquateArgs as decodeThreads } from '../src/threads.mjs';
@@ -71,6 +71,40 @@ test('seq replay uses actually announced numbers, not the position of the latest
   const replay = structuredClone([...events, event(39, 'user/message', notice), user(41, 'Next turn')]);
   assert.equal(buildSeqNotice(replay, nodes, []), undefined);
   assert.deepEqual(buildSeqNotice(replay, [...nodes, 41], []).source.seqs, [41]);
+});
+
+test('photo-only user messages have stable source locations but are never quoted as spoken text', () => {
+  const photo = key => ({ type: 'image', attachment: { attachmentId: `sha256:${key.repeat(64)}` } });
+  const a = user(5, '');
+  a.data.content = [photo('a'), { type: 'file' }, { ...photo('b'), offloaded: true }];
+  const b = user(7, 'The second one.');
+  b.data.content.push({ type: 'image' }, photo('c'));
+  const hidden = user(9, '', { kind: 'skill-catalog' });
+  hidden.data.content.push(photo('d'));
+  const events = [a, b, hidden, { ...a, seq: 11, surfaceOp: { op: 'replace' } }];
+  assert.equal(speech(a), undefined);
+  assert.equal(experience(b).text, 'The second one.');
+  assert.deepEqual(experience(a).imageOnlySources, ['#5.1', '#5.2']);
+  assert.equal(experience(hidden), undefined);
+  assert.equal(experience(events.at(-1)), undefined);
+  assert.equal(quoteSpeech(resolveSpeech(events, [5])[0]), 'user #5 (image only): #5.1, #5.2');
+  assert.throws(() => resolveSpeech(events, [5], Infinity, true), /#5/);
+  const notice = buildSeqNotice(events, [5, 7, 9, 11]);
+  assert.match(notice.content[0].text, /user #5 \(images #5\.1, #5\.2\), user #7 \(images #7\.2\)/);
+  assert.deepEqual(notice.source.seqs, [5, 7]);
+  assert.equal(buildSeqNotice(events, [5, 7], [notice]), undefined);
+});
+
+test('only valid rewinds expand compressed source intervals and withdrawn numbers are not suggested', () => {
+  const rewind = { ...user(8, '', { kind: 'dsh-rewind' }), surfaceOp: { op: 'replace', startSeq: 1, endSeq: 7 },
+    sourceEventSeqs: [[1, 2], 4, [6, 7], [-1, 0], [7, 8], [1, 3, 4], [5, 3], '3', 9, 1.5] };
+  const events = [user(1, 'old'), user(2, 'old too'), user(3, 'still present'), user(7, 'removed'), rewind];
+  assert.deepEqual([...rewindTargets(rewind)], [1, 2, 4, 6, 7]);
+  assert.deepEqual([...rewoundSeqs(events, 8)], []);
+  assert.deepEqual([...rewindTargets({ ...rewind, surfaceOp: 'append' })], []);
+  assert.deepEqual([...rewindTargets({ ...rewind, seq: Number.MAX_SAFE_INTEGER, sourceEventSeqs: [[0, Number.MAX_SAFE_INTEGER - 1]] })], []);
+  assert.deepEqual(buildSeqNotice(events, [1, 2, 3, 7]).source.seqs, [3]);
+  assert.throws(() => resolveSpeech(events, [99]), /Nearby speech: user #3\.$/);
 });
 
 test('seq ignores hidden, replaced, interrupted and tool-only events; mixed speech preserves only visible text', () => {

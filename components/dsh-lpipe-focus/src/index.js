@@ -105,7 +105,7 @@ export function apply(ctx, options = {}, internals = {}) {
       toolRegistrar = registrar;
       try {
         registerFocusTool(registrar, tool, allowed);
-        registerFocusTool(registrar, createRecallTool(), allowed);
+        registerFocusTool(registrar, createRecallTool({ services }), allowed);
       } catch (error) {
         if (toolRegistrar === registrar) toolRegistrar = undefined;
         registrar.dispose();

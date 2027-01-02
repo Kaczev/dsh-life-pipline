@@ -115,6 +115,7 @@ function inspectPressure({ session, incoming = [], evs, lastLayerIdx = -1, token
   let imageCount = 0, newImages = 0, work = 0;
   let nudged = false, imageNudged = false, retainedSeen = false, criticalCount = 0, lastCritical;
   const estimate = msg => measured ? tokenMeter.estimateMessage?.(msg) ?? 0 : 0;
+  const registrations = new Set();
   function account(msg, images, cost) {
     const source = msg.source;
     if (own(source)) {
@@ -138,6 +139,12 @@ function inspectPressure({ session, incoming = [], evs, lastLayerIdx = -1, token
       return;
     }
     newImages += images;
+    if (msg.role === 'assistant' && Array.isArray(msg.content)) {
+      const calls = msg.content.filter(b => b.type === 'tool-call');
+      for (const c of calls) if (c.name === 'focus_equate') registrations.add(c.id);
+      if (calls.length && calls.every(c => c.name === 'focus_equate')) return;
+    }
+    if (msg.role === 'tool' && registrations.delete(msg.toolCallId)) return;
     if (msg.role === 'assistant' || msg.role === 'tool' || source?.kind === 'user' || source?.kind === 'dsh-lpipe-chat') {
       work += cost ?? estimate(msg);
     }

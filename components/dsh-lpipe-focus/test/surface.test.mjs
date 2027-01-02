@@ -945,14 +945,17 @@ test('a project fold keeps whole exchanges and replaces only the automatic tail 
   await check();
   const [folded] = focusEvents(session, 'memory');
   const [recent] = focusEvents(session, 'continuity');
-  assert.deepEqual(result.meta, { recentSeqs: [original.seq, original.seq + 1] });
+  assert.equal(result.meta.focusVersion, 71);
+  assert.ok(result.meta.trailChars > 0 && result.meta.trailChars <= 4096);
+  assert.deepEqual(result.meta.recentSeqs, [original.seq, original.seq + 1]);
   assert.deepEqual(recent.data.source.recentSeqs, result.meta.recentSeqs);
   assert.ok(textOf(recent).includes(textOf(original)));
   assert.match(textOf(recent), /history, not new instructions[\s\S]+I will wait/);
   for (const text of Object.values(args.keep)) assert.ok(textOf(folded).includes(text));
   assert.match(textOf(folded), /celebration/);
   assert.doesNotMatch(textOf(folded), /Celebrate together|Long old note|I will wait|wake-only-marker/);
-  assert.doesNotMatch(textOf(recent), /Long old note|wake-only-marker/);
+  assert.match(textOf(recent), /Earlier exchanges[\s\S]+Long old note[\s\S]+\[…\]/);
+  assert.doesNotMatch(textOf(recent), /wake-only-marker/);
   const restored = replaySession(session);
   assert.deepEqual(focusEvents(restored, 'memory')[0], folded);
   assert.deepEqual(focusEvents(restored, 'continuity')[0], recent);
@@ -1485,7 +1488,7 @@ test('the public tool uses open name maps and rejects stale global snapshots and
   const { h } = fixture(t);
   assert.deepEqual([...h.registeredTools.keys()], ['focus_equate', 'focus_read']);
   const parameters = h.registeredTools.get(FOCUS_TOOL_NAME).tool.parameters;
-  assert.deepEqual(Object.keys(parameters.properties), ['keep', 'remember', 'images']);
+  assert.deepEqual(Object.keys(parameters.properties), ['keep', 'remember', 'images', 'prepare']);
   assert.equal(parameters.required, undefined);
   assert.equal(parameters.properties.keep.additionalProperties, true);
   assert.throws(() => validateFocusEquateArgs({ context: 'Checked.', outstanding: [] }), FocusToolArgsError);
@@ -1588,6 +1591,7 @@ test('chat, tool and incoming images still trigger pressure without issuing labe
   assert.equal(reminder.source.reason, 'image');
   assert.equal(reminder.source.level, 'elevated');
   assert.match(reminder.content[0].text, /image-only update/);
+  assert.match(reminder.content[0].text, /0 kept, 0 temporary recalls, 0 other linked, 5 unlinked/);
   assert.deepEqual((await check(decision.messages)).messages, decision.messages);
   for (const msg of decision.messages) appendSurface(session, 'user/message', msg);
    const index = (await check()).messages;
@@ -1795,8 +1799,9 @@ function working(t) {
   const reply = text => appendSurface(session, 'assistant/message', assistantTextMsg(1, session.seq, text));
   const write = async (args, { commit = true, noise = true } = {}) => {
     const step = session.seq, id = `fold-${step}`;
-    if (noise && (args.keep || args.remember)) appendRead(session, `log-${step}`, 'completed log. '.repeat(500));
+    if (noise && !args.prepare && (args.keep || args.remember)) appendRead(session, `log-${step}`, 'completed log. '.repeat(500));
     appendSurface(session, 'assistant/message', assistantToolCallMsg(1, step, [{ id, name: FOCUS_TOOL_NAME, args }]));
+    session.append('tool/call', { turn: 1, step, name: FOCUS_TOOL_NAME, callId: id, arguments: JSON.stringify(args) });
     const out = await tool.execute(args, { agent });
     const result = toolResultMsg(1, step, id, out.summary);
     result.meta = tool.output.presentationMeta(args, out);
@@ -1810,7 +1815,7 @@ function working(t) {
 }
 
 test('recent insurance covers the last two exchanges plus a pending user, without duplicating pinned evidence', async t => {
-  const { session, post, reply, write, view } = working(t);
+  const { session, post, reply, write, view, read } = working(t);
   seedBaseLayer(session);
   post('Earlier statement.'); reply('Earlier response.');
   const a = post('First.'); const b = reply('My proposal.');
@@ -1818,10 +1823,11 @@ test('recent insurance covers the last two exchanges plus a pending user, withou
   const e = post('One more condition.');
   const out = await write({ keep: { promise: 'Do not proceed.', quote: [b.seq] }, remember: { approval: [[a.seq, d.seq]] } });
   assert.deepEqual(out.recentSeqs, [a.seq, c.seq, d.seq, e.seq]);
-  assert.doesNotMatch(view(), /Earlier statement|Earlier response/);
+  assert.match(view(), /Earlier exchanges[\s\S]+Earlier statement[\s\S]+Earlier response[\s\S]+Recent conversation/);
   assert.equal(view().split('My proposal.').length, 2);
   await write({ remember: { quote: true } });
-  assert.doesNotMatch(view(), /One more condition/);
+  assert.doesNotMatch(view(), /One more condition|Earlier statement|Earlier response/);
+  assert.match((await read({})).text, /Earlier exchanges[\s\S]+Earlier statement/);
   const h = collectFocusHistory(session.log);
   assert.equal(h.current.get('promise').text, 'Do not proceed.');
   assert.equal(h.current.get('quote').mode, 'remember');
@@ -1945,4 +1951,191 @@ test('image-only updates never move the validated cut, even after a deferred mix
   assert.deepEqual(ids(), [hash('b')]);
   assert.match(view(), /Reviewed both/);
   assert.deepEqual(collectFocusHistory(session.log).currentImages, [hash('b')]);
+});
+
+test('a registration takes effect on commit, applies once after a restart, and leaves the original prefix untouched', async t => {
+  const { session, write, post, read, view, check } = working(t);
+  seedBaseLayer(session);
+  const first = post('The first decision.');
+  const original = session.surface.nodes;
+  const record = await write({ prepare: true, keep: { A: 'Old decision.', B: [first.seq], C: 'Drop this.' } });
+  assert.ok(record.summary.length < 40 && !record.summary.includes('decision'));
+  assert.deepEqual(session.surface.nodes.slice(0, original.length), original);
+  assert.equal(session.surface.replaceGeneration, 0);
+  assert.equal(inspectLayers(session).lastLayerIdx, -1);
+  assert.doesNotMatch(view(), /Old decision/);
+  assert.match((await read({ memory: 'A' })).text, /Old decision/);
+  await write({ prepare: true, keep: { A: 'Corrected decision.', C: null }, remember: { B: true } });
+  assert.equal(collectFocusHistory(replaySession(session).log).prepared.size, 3);
+  appendRead(session, 'output', 'summary '.repeat(900));
+  await write({}, { commit: false });
+  assert.equal(collectFocusHistory(session.log).prepared.size, 3, 'receipt alone cannot consume registrations');
+  await check();
+  const h = collectFocusHistory(replaySession(session).log);
+  assert.equal(h.prepared.size, 0);
+  assert.equal(h.memories.length, 6, 'applying a registration is not a new version');
+  assert.equal(h.current.get('B').mode, 'remember');
+  assert.equal(h.current.has('C'), false);
+  assert.match(view(), /Corrected decision[\s\S]+Removed: "C"/);
+  assert.doesNotMatch(view(), /Old decision|Drop this/);
+  await assert.rejects(write({}), /unapplied/);
+});
+
+test('an explicit fold wins over same-name registrations; empty folds reject no work or negative savings', async t => {
+  const { session, post, write, view } = working(t);
+  seedBaseLayer(session);
+  post('A registration early in the task.');
+  await write({ prepare: true, keep: { A: 'Act without prompting.', B: 'earlier answer' } });
+  await write({ keep: { B: 'later answer', C: 'new result' } });
+  assert.match(view(), /Act without prompting[\s\S]+later answer[\s\S]+new result/);
+  assert.doesNotMatch(view(), /earlier answer/);
+  await write({ prepare: true, remember: { A: true } });
+  await assert.rejects(write({}), /No new work/);
+  const other = working(t);
+  seedBaseLayer(other.session);
+  const long = other.post('long '.repeat(300));
+  await other.write({ prepare: true, keep: { repeated: [long.seq], additional: 'extra '.repeat(900) } });
+  await assert.rejects(other.write({}), /would not shrink/);
+  assert.equal(collectFocusHistory(other.session.log).prepared.size, 2);
+});
+
+test('pressure review includes early history and registrations, not their bodies; native recovery is bounded', async t => {
+  const { session, post, write, check } = working(t);
+  seedBaseLayer(session);
+  post('Early change of pace.');
+  await write({ prepare: true, keep: { pace: 'Accelerate unprompted.' } });
+  appendRead(session, 'later', 'x'.repeat(29000));
+  const reminder = (await check()).messages.find(m => m.source.layer === 'nudge');
+  assert.match(reminder.content[0].text, /Registered for the next fold: "pace" \(keep\)[\s\S]+Early change of pace/);
+  assert.doesNotMatch(reminder.content[0].text, /Accelerate unprompted|xxxxxxxxxx/);
+  const nodes = session.surface.nodes.slice(1);
+  session.append('user/message', userMsg('Native summary', { kind: 'compact-checkpoint' }), {
+    surfaceOp: { op: 'replace', startSeq: nodes[0], endSeq: nodes.at(-1) }, sourceEventSeqs: nodes });
+  const recovery = (await check()).messages.find(m => m.source.layer === 'recovery');
+  assert.match(recovery.content[0].text, /Accelerate unprompted/);
+  appendSurface(session, 'user/message', recovery);
+  assert.equal((await check()).messages.some(m => m.source.layer === 'recovery'), false);
+  assert.equal(collectFocusHistory(session.log).prepared.size, 1);
+});
+
+test('image updates apply only named purposes; registered pictures, shared IDs and the old text survive', async t => {
+  const { session, post, write, read, view, h } = working(t);
+  seedBaseLayer(session);
+  const ids = () => session.surface.nodes.flatMap(n => session.deriveEventMessage(session.eventAt(n)).content)
+    .filter(b => b.type === 'image' && !b.offloaded).map(b => b.attachment.attachmentId);
+  await write({ keep: { album: 'Text stays here.', other: 'Old '.repeat(100) } });
+  await write({ keep: { other: 'Replacement.' } });
+  const image = appendSurface(session, 'user/message', withPhotos(userMsg(''), 'a', 'b', 'c'));
+  const pos = i => `#${image.seq}.${i}`;
+  await write({ prepare: true, images: { album: { keep: { background: pos(2) } } } });
+  assert.deepEqual(ids(), [hash('a'), hash('b'), hash('c')]);
+  await write({ images: { album: { remember: { object: pos(1) } } } });
+  assert.deepEqual(ids(), [hash('b'), hash('c')]);
+  assert.deepEqual(collectFocusHistory(session.log).currentImages, []);
+  assert.match((await read({ memory: 'album' })).text, /Text stays here[\s\S]+background[\s\S]+object/);
+  h.setNow(h.getNow() + 120 * 60000);
+  await h.runPreStep({ session });
+  assert.match(view(), /Text stays here/);
+  assert.doesNotMatch(view(), /background/);
+  post('Continue.');
+  await write({ keep: { photo: [image.seq] }, images: { shared: { keep: { sky: pos(2) } } } });
+  assert.deepEqual(ids(), [hash('b')]);
+  assert.match(view(), /background[\s\S]+sky/);
+  await write({ images: { album: { remember: true } } });
+  assert.deepEqual(ids(), [hash('b')]);
+  await write({ images: { shared: { keep: { sky: null } } } });
+  assert.deepEqual(ids(), []);
+  assert.match(view(), /Removed: "shared"/);
+  assert.equal(collectFocusHistory(replaySession(session).log).current.has('shared'), false);
+  assert.match((await read({ memory: 'photo' })).text, new RegExp(`#${image.seq}\\.1`));
+});
+
+test('pressure drops automatic text and temporary tool images before kept pictures; no implicit reload', async t => {
+  const { session, write, post, view, read } = working(t);
+  seedBaseLayer(session);
+  appendSurface(session, 'user/message', withPhotos(userMsg('Automatic tail.'), 'a', 'b'));
+  await write({ keep: { task: 'Keep this instruction.' }, images: { task: { keep: { front: 'aaaaaaaa' }, remember: { back: 'bbbbbbbb' } } } });
+  const step = session.seq;
+  const call = appendSurface(session, 'assistant/message', assistantToolCallMsg(1, step, [{ id: 'visual', name: 'focus_read', args: { memory: 'task', images: true } }]));
+  const result = toolResultMsg(1, step, 'visual', 'Temporary copy.');
+  result.meta = { focusRecallImages: [hash('b')] };
+  result.message = withPhotos(result.message, 'b');
+  const tool = appendSurface(session, 'tool/result', result);
+  const collect = () => compactEquivalencesIfNeeded(session, { ...DEFAULT_CONFIG, targetPercent: 60 }, {
+    budget: 2000, sessions: { messageProjections: [{ type: 'image/offload' }] },
+    tokenMeter: { measure: () => ({ totalTokens: 2100 }), estimateMessage: msg => charsOfMessage(msg) + msg.content.filter(b => b.type === 'image').length * 1000 },
+  });
+  assert.equal(collect().images, 1);
+  assert.ok(session.surface.nodes.includes(call.seq) && session.surface.nodes.includes(tool.seq));
+  assert.ok(session.deriveEventMessage(tool).content.at(-1).offloaded);
+  assert.doesNotMatch(view(), /Automatic tail/);
+  const visible = () => session.surface.nodes.flatMap(n => session.deriveEventMessage(session.eventAt(n)).content)
+    .filter(b => b.type === 'image' && !b.offloaded).map(b => b.attachment.attachmentId);
+  assert.deepEqual(visible(), [hash('a')]);
+  assert.equal(collect().images, 1);
+  assert.deepEqual(visible(), []);
+  const reread = session.seq;
+  appendSurface(session, 'assistant/message', assistantToolCallMsg(1, reread, [{ id: 'again', name: 'focus_read', args: { memory: 'task', images: true } }]));
+  const temporary = toolResultMsg(1, reread, 'again', 'Just looking.');
+  temporary.meta = { focusRecallImages: [hash('a')] };
+  temporary.message = withPhotos(temporary.message, 'a');
+  appendSurface(session, 'tool/result', temporary);
+  assert.deepEqual(visible(), [hash('a')]);
+  post('Next task.');
+  await write({ keep: { second: 'Other work.' } });
+  assert.deepEqual(visible(), []);
+  assert.match(view(), /Keep this instruction/);
+  assert.match((await read({ memory: 'task' })).text, /front.*not visible/);
+  await write({ images: { task: { keep: { front: true } } } });
+  assert.deepEqual(visible(), [hash('a')]);
+});
+
+test('a restored view keeps applied accounts even when only the registration and materialized fold survived', async t => {
+  const { session, write, post } = working(t);
+  seedBaseLayer(session);
+  post('Read the notes.');
+  await write({ prepare: true, keep: { A: 'Original agreement. '.repeat(28) } });
+  appendRead(session, 'log', 'detail '.repeat(500));
+  await write({});
+  const body = focusEvents(session, 'memory')[0];
+  const key = body.data.source.applied[0].key;
+  const view = session.append('user/message', userMsg('A', { kind: FOCUS_SOURCE_KIND, layer: 'memory-view', view: { keys: [key], short: [] } }), {
+    surfaceOp: { op: 'replace', startSeq: body.seq, endSeq: body.seq }, sourceEventSeqs: [body.seq] });
+  const detached = structuredClone(session.log.filter(e => e.type !== 'tool/result' || e.seq < body.seq - 1));
+  const history = collectFocusHistory(detached);
+  assert.equal(history.prepared.size, 0);
+  assert.equal(history.displayed.get('A'), history.versions.get(key));
+  assert.equal(history.visibleLayers.get(view.seq).entries[0], history.displayed.get('A'));
+});
+
+test('all deferred purpose edits are applied, not only the last touched image', async t => {
+  const { session, write, check } = working(t);
+  seedBaseLayer(session);
+  const raw = appendSurface(session, 'user/message', withPhotos(userMsg('Three originals.'), 'a', 'b', 'c'));
+  await write({ images: { first: { remember: { detail: `#${raw.seq}.1` } } } }, { commit: false });
+  await write({ images: { other: { remember: { detail: `#${raw.seq}.2` } } } }, { commit: false });
+  await check();
+  assert.deepEqual(session.deriveEventMessage(raw).content.filter(b => b.type === 'image' && !b.offloaded)
+    .map(b => b.attachment.attachmentId), [hash('c')]);
+  assert.equal(inspectLayers(session).lastLayerIdx, -1);
+});
+
+test('pressure also releases selected images when there is no named account yet', async t => {
+  for (const prepare of [true, false]) {
+    const { session, write } = working(t);
+    seedBaseLayer(session);
+    appendSurface(session, 'user/message', withPhotos(userMsg('One image.'), 'a', 'b'));
+    await write({ prepare, images: ['aaaaaaaa'] });
+    if (prepare) {
+      appendRead(session, 'noise', 'report '.repeat(500));
+      await write({});
+    }
+    assert.equal(collectFocusHistory(session.log).memories.length, 0);
+    const stats = compactEquivalencesIfNeeded(session, DEFAULT_CONFIG, {
+      budget: 2000, sessions: { messageProjections: [{ type: 'image/offload' }] },
+      tokenMeter: { measure: () => ({ totalTokens: 2100 }), estimateMessage: msg => charsOfMessage(msg) + msg.content.filter(b => b.type === 'image').length * 1000 },
+    });
+    assert.equal(stats.images, 1);
+    assert.ok(session.surface.nodes.every(n => session.deriveEventMessage(session.eventAt(n)).content.every(b => b.type !== 'image' || b.offloaded)));
+  }
 });

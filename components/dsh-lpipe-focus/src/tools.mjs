@@ -1,9 +1,10 @@
 import { isDeepStrictEqual } from 'node:util';
 import { FOCUS_SOURCE_KIND, MAX_RECENT_DIALOGUE_CHARS, renderFocusLayerText } from './render.mjs';
-import { ImageCatalog, ImageReferenceError, verifySelection } from './images.mjs';
-import { checkSeqs, FocusToolArgsError, resolveSpeech, speech } from './sources.mjs';
+import { ImageCatalog, ImageReferenceError, pictureSourceSeq, verifySelection } from './images.mjs';
+import { checkSeqs, FocusToolArgsError, resolveSpeech, rewoundSeqs, sourceNumbers, speech } from './sources.mjs';
 import { ANCHOR_KEY, checkKey, checkText, groups, nonblank, selection, updatePending, validateFocusEquateArgs as decodeThreads } from './threads.mjs';
-import { decodeMemorySource, memoryDescription, memoryParameters, recordMemory, validateFocusEquateArgs } from './memory.mjs';
+import { batchEntries, decodeMemorySource, isImageUpdate, memoryDescription, memoryParameters, recordMemory, validateFocusEquateArgs } from './memory.mjs';
+import { availableSelection, commitAttention, initialAttention, planAttention, validSelection } from './attention.mjs';
 export { validateFocusEquateArgs };
 
 export const FOCUS_TOOL_NAME = 'focus_equate';
@@ -170,14 +171,28 @@ function readBatch(source, state, batches, events, before) {
   return decoded;
 }
 
+const decode = raw => typeof raw === 'string' ? JSON.parse(raw) : raw;
+const isInvalid = error => error instanceof FocusToolArgsError || error instanceof SyntaxError || error instanceof ImageReferenceError;
+
+function findCall(calls) {
+  const focus = calls.filter(call => call.name === FOCUS_TOOL_NAME);
+  if (focus.length !== 1 || calls.some(c => typeof c.id !== 'string' || !c.id || !c.name)
+    || new Set(calls.map(c => c.id)).size !== calls.length) return;
+  return focus[0];
+}
+
 // The durable log, not the current surface, reserves a key. A successful receipt
 // can precede its folded layer on restore. Never derive identity from message text.
 export function collectFocusHistory(events, beforeSeq = Infinity, session) {
   const layersByKey = new Map(), batches = new Map(), currentPending = new Map();
   const anchors = new Map(), retired = new Set();
   const visibleLayers = new Map();
-  const state = { layersByKey, currentPending, anchors, retired, nextBatch: 1,
+  const catalog = new ImageCatalog(), withdrawn = rewoundSeqs(events, beforeSeq);
+  const state = { layersByKey, currentPending, anchors, retired, nextBatch: 1, catalog, ...initialAttention(),
     memories: [], current: new Map(), versions: new Map() };
+  function legacySelection(ids) {
+    if (ids) state.currentImages = state.desiredImages = state.unboundImages = ids;
+  }
   let turn = 0;
   const legacyVersions = new Map();
   function legacy(name, value) {
@@ -186,7 +201,9 @@ export function collectFocusHistory(events, beforeSeq = Infinity, session) {
     if (value && current?.text === value.text && isDeepStrictEqual(current?.seq, value.seq)) return;
     const version = (legacyVersions.get(name) ?? 0) + 1;
     legacyVersions.set(name, version);
-    recordMemory(state, { name, mode: value ? 'keep' : 'retired', key: `legacy/${name}/${version}`, turn, legacy: true, ...value });
+    const entry = { name, mode: value ? 'keep' : 'retired', key: `legacy/${name}/${version}`, turn, legacy: true, ...value };
+    recordMemory(state, entry);
+    state.displayed.set(name, entry);
   }
   function retire(key) {
     if (!retired.has(key)) legacy(key, null);
@@ -208,7 +225,7 @@ export function collectFocusHistory(events, beforeSeq = Infinity, session) {
     reserve(batches.size);
     if (/^[fm][1-9][0-9]*$/u.test(layer.key)) reserve(Number(layer.key.slice(1)));
     if (layer.entries) {
-      for (const entry of layer.entries) recordMemory(state, entry);
+      for (const entry of batchEntries(layer)) if (!state.versions.has(entry.key)) recordMemory(state, entry);
       return;
     }
     for (const row of layer.threads ?? [layer]) {
@@ -237,17 +254,35 @@ export function collectFocusHistory(events, beforeSeq = Infinity, session) {
   }
   function decodeAccount(args, before) {
     if (args && (Object.hasOwn(args, 'keep') || Object.hasOwn(args, 'remember') || (Object.hasOwn(args, 'images') && Object.keys(args).length === 1))) {
-      return validateFocusEquateArgs(args, state, events, before, turn);
+      return validateFocusEquateArgs(args, state, events, before, turn, true);
     }
     return args && Object.hasOwn(args, 'threads') ? decodeThreads(args, state)
       : decodeLayer(args, batches, currentTodos, anchors);
   }
   const checkpoints = new Map();
   const sources = new Map();
-  const catalog = new ImageCatalog();
-  let currentImages = [];
   let currentTodos = [];
   let pending = null;
+  function startCall(ev) {
+    const { data, seq } = ev, content = data?.message?.content;
+    if (data?.interrupted || withdrawn.has(seq) || !Number.isSafeInteger(data?.turn) || !Number.isSafeInteger(data?.step) || !Array.isArray(content)) return;
+    const calls = content.filter(b => b?.type === 'tool-call');
+    const call = findCall(calls);
+    if (!call) return;
+    const siblings = new Map(calls.filter(c => c !== call).map(c => [c.id, c.name]));
+    const match = { seq, id: call.id, turn: data.turn, step: data.step, raw: call.arguments ?? call.input, siblings };
+    // Resolve at the call, not at the receipt: a faster sibling may already
+    // have committed a new attachment by the time the result reaches the log.
+    try {
+      const args = decode(match.raw);
+      if (siblings.size && args?.prepare !== true) return;
+      if (args && !['threads', 'context', 'key'].some(k => Object.hasOwn(args, k))) {
+        const layer = validateFocusEquateArgs(args, state, events, seq, data.turn);
+        match.modern = { args, layer, plan: planAttention(state, layer, args) };
+      }
+    } catch (error) { if (!isInvalid(error)) throw error; }
+    return match;
+  }
   for (const ev of events) {
     if (ev.seq >= beforeSeq) break;
     const observed = catalog.observe(ev, session);
@@ -255,46 +290,63 @@ export function collectFocusHistory(events, beforeSeq = Infinity, session) {
     if (Number.isSafeInteger(data?.turn)) turn = data.turn;
     switch (ev.type) {
       case 'assistant/message': {
-        const content = data?.message?.content;
-        const calls = Array.isArray(content) ? content.filter(b => b?.type === 'tool-call') : [];
-        const call = calls[0];
-        pending = !data?.interrupted && Number.isSafeInteger(data?.turn) && Number.isSafeInteger(data?.step)
-          && calls.length === 1 && call.name === FOCUS_TOOL_NAME && typeof call.id === 'string' && call.id
-          ? { seq: ev.seq, id: call.id, turn: data.turn, step: data.step, raw: call.arguments ?? call.input } : null;
+        pending = startCall(ev);
         break;
       }
       case 'tool/call':
         if (pending) {
-          if (pending.traced || data?.name !== FOCUS_TOOL_NAME || data.callId !== pending.id || data.turn !== pending.turn || data.step !== pending.step) pending = null;
+          if (data?.turn !== pending.turn || data.step !== pending.step || withdrawn.has(ev.seq)) pending = null;
+          else if (pending.siblings.has(data.callId) && pending.siblings.get(data.callId) === data.name) break;
+          else if (pending.traced || data.name !== FOCUS_TOOL_NAME || data.callId !== pending.id) pending = null;
           else { pending.trace = data.arguments; pending.traced = true; }
         }
         break;
       case 'tool/result': {
         const match = pending;
-        pending = null;
         const msg = data?.message;
+        const id = msg?.toolCallId ?? msg?.source?.callId;
+        if (match?.siblings.has(id) && data.turn === match.turn && data.step === match.step
+          && (!msg.source?.callId || msg.source.callId === id)) { match.siblings.delete(id); break; }
+        pending = null;
         if (!match || !msg || data.turn !== match.turn || data.step !== match.step || msg.isError || data.error !== undefined
-          || (msg.toolCallId ?? msg.source?.callId) !== match.id || (msg.source?.callId !== undefined && msg.source.callId !== match.id)) break;
+          || data.interrupted || withdrawn.has(ev.seq) || id !== match.id || (msg.source?.callId !== undefined && msg.source.callId !== match.id)) break;
         try {
-          const decode = raw => typeof raw === 'string' ? JSON.parse(raw) : raw;
-          const args = decode(match.raw ?? match.trace);
-          const layer = decodeAccount(args, match.seq);
-          if (match.traced && match.raw != null && match.trace !== match.raw
-            && !isDeepStrictEqual(layer, decodeAccount(decode(match.trace), match.seq))) break;
-          verifySources(layer, events, match.seq);
-          // Resolve legacy receipts at their original log position, before later collisions.
-          if (layer.images) layer.images = catalog.selection(layer.images);
+          if (data.meta?.focusVersion !== undefined && data.meta.focusVersion !== 71) break;
+          const modern = data.meta?.focusVersion === 71;
+          if (modern && !match.modern) break;
+          const args = modern ? match.modern.args : decode(match.raw ?? match.trace);
+          const layer = modern ? match.modern.layer : decodeAccount(args, match.seq);
+          if (modern) {
+            if (match.traced && !isDeepStrictEqual(args, decode(match.trace))) break;
+            const { plan } = match.modern;
+            if (layer.prepare) {
+              if (!match.traced || data.meta.imageIds || data.meta.recentSeqs || data.meta.trailChars) break;
+              if (layer.entries.some(e => e.seq?.some(n => withdrawn.has(n)) || e.pictures?.some(p => withdrawn.has(pictureSourceSeq(p.source))))) break;
+            } else if (!validSelection(plan, data.meta.imageIds ?? [])) break;
+            commitAttention(state, layer, plan, data.meta.imageIds ?? []);
+            if (!layer.prepare) state.selectionSeq = ev.seq;
+            if (layer.imageOnly) for (const entry of layer.entries) {
+              if (entry.mode === 'retired' && !state.prepared.has(entry.name)) state.displayed.delete(entry.name);
+            }
+          } else {
+            if (match.traced && match.raw != null && match.trace !== match.raw
+              && !isDeepStrictEqual(layer, decodeAccount(decode(match.trace), match.seq))) break;
+            verifySources(layer, events, match.seq);
+            if (layer.images) layer.images = catalog.selection(layer.images);
+            if (data.meta?.imageIds !== undefined && !isDeepStrictEqual(data.meta.imageIds, layer.images)) break;
+            legacySelection(layer.images);
+          }
           const recentDialogue = data.meta?.recentDialogue;
           if (!layer.entries && !layer.threads && typeof recentDialogue === 'string' && recentDialogue.length > 0
             && recentDialogue.length <= MAX_RECENT_DIALOGUE_CHARS) layer.recentDialogue = recentDialogue;
-          if (data.meta?.imageIds !== undefined && !isDeepStrictEqual(data.meta.imageIds, layer.images)) break;
-          currentImages = layer.images ?? currentImages;
           if (Object.hasOwn(layer, 'todos')) setTodos(layer.todos, layer.threads);
           const recentSeqs = Array.isArray(data.meta?.recentSeqs) ? data.meta.recentSeqs : undefined;
-          checkpoints.set(match.seq, { layer, args, currentTodos, currentImages, recentSeqs });
+          const trailChars = modern && Number.isSafeInteger(data.meta.trailChars) && data.meta.trailChars <= 16384 ? data.meta.trailChars : 0;
+          if (!layer.prepare) checkpoints.set(match.seq, { layer, args, currentTodos, currentImages: state.currentImages,
+            links: state.links, touched: match.modern?.plan.touched, recentSeqs, trailChars });
           remember(layer);
         } catch (error) {
-          if (!(error instanceof FocusToolArgsError || error instanceof SyntaxError || error instanceof ImageReferenceError)) throw error;
+          if (!isInvalid(error)) throw error;
         }
         break;
       }
@@ -309,11 +361,26 @@ export function collectFocusHistory(events, beforeSeq = Infinity, session) {
             const carry = readView(source.carry, state);
             if (source.carry && !carry) break;
             if (!prior) {
-              if (batch.images) currentImages = catalog.selection(batch.images);
+              if (batch.images) legacySelection(catalog.selection(batch.images));
               remember(batch);
+              for (const entry of batchEntries(batch)) {
+                if (entry.pictures) state.links.set(entry.name, entry.pictures);
+                else state.links.delete(entry.name);
+              }
+              const bound = new Set([...state.links.values()].flat().map(p => p.id));
+              state.unboundImages = state.unboundImages.filter(id => !bound.has(id));
             }
+            // A restored materialization may have its own deserialized copy of
+            // a registration. Reuse the validated version used by later views.
+            const entries = batchEntries(batch).map(entry => state.versions.get(entry.key));
+            for (const entry of entries) {
+              state.displayed.set(entry.name, entry);
+              const prepared = state.prepared.get(entry.name);
+              if (prepared && Number(prepared.key.split('.')[0].slice(1)) < Number(batch.key.slice(1))) state.prepared.delete(entry.name);
+            }
+            if (!state.prepared.size) { state.preparedIds.clear(); state.preparedSelection = false; }
             sources.set(ev.seq, batch);
-            visibleLayers.set(ev.seq, { kind: 'memory', entries: [...(carry?.entries ?? []), ...batch.entries], short: carry?.short ?? [] });
+            visibleLayers.set(ev.seq, { kind: 'memory', entries: [...(carry?.entries ?? []), ...entries], short: carry?.short ?? [] });
           } catch (error) {
             if (!(error instanceof FocusToolArgsError || error instanceof ImageReferenceError)) throw error;
           }
@@ -323,14 +390,14 @@ export function collectFocusHistory(events, beforeSeq = Infinity, session) {
           const view = readView(source.view, state);
           if (!view) break;
           if (source.layer === 'memory-view') {
-            const from = ev.sourceEventSeqs;
+            const from = [...sourceNumbers(ev)];
             if (ev.surfaceOp?.op !== 'replace' || !Array.isArray(from) || !from.length || !from.every(n => visibleLayers.has(n))) break;
           }
           visibleLayers.set(ev.seq, { kind: source.layer, ...view });
           break;
         }
         if (!checkpoints.size && source?.kind === FOCUS_SOURCE_KIND && source.layer === 'image-selection' && catalog.matchesUpdate(source.images, observed)) {
-          currentImages = source.images;
+          legacySelection(source.images);
           break;
         }
         if (source?.kind === FOCUS_SOURCE_KIND && ['pending-state', 'equivalence'].includes(source.layer) && Array.isArray(source.updates)) {
@@ -341,7 +408,7 @@ export function collectFocusHistory(events, beforeSeq = Infinity, session) {
               if (!batch?.threads?.every(row => !row.context)) continue;
               remember(batch);
               setTodos(batch.todos, batch.threads);
-              currentImages = batch.images ?? currentImages;
+              legacySelection(batch.images);
             }
           } catch (error) {
             if (!(error instanceof FocusToolArgsError)) throw error;
@@ -381,7 +448,7 @@ export function collectFocusHistory(events, beforeSeq = Infinity, session) {
             if (!batches.has(batch.key)) {
               remember(batch);
               setTodos(batch.todos, batch.threads);
-              currentImages = batch.images ?? currentImages;
+              legacySelection(batch.images);
             }
             for (const row of batch.threads) for (const key of row.supersedes) retire(key);
             sources.set(ev.seq, batch);
@@ -393,7 +460,7 @@ export function collectFocusHistory(events, beforeSeq = Infinity, session) {
         }
         if (!checkpoints.size && source?.kind === FOCUS_SOURCE_KIND && source.layer === 'references'
           && observed.length && catalog.matchesSeed(source.images, observed)) {
-          currentImages = observed;
+          legacySelection(observed);
           if (!hasThreadBatch) setTodos(normalizeSeedTodos(source) ?? currentTodos);
         }
         if (!checkpoints.size && !hasThreadBatch && source?.kind === FOCUS_SOURCE_KIND && ['todos', 'outstanding'].includes(source.layer)) {
@@ -427,7 +494,7 @@ export function collectFocusHistory(events, beforeSeq = Infinity, session) {
         break;
     }
   }
-  return { ...state, keys: new Set([...layersByKey.keys(), ...anchors.keys()]), visibleLayers, checkpoints, sources, currentTodos, currentImages, catalog };
+  return { ...state, keys: new Set([...layersByKey.keys(), ...anchors.keys()]), visibleLayers, checkpoints, sources, currentTodos };
 }
 
 function readView(view, state) {
@@ -442,6 +509,7 @@ export function createFocusEquateTool({ onDiagnostic = () => {}, services = () =
     name: FOCUS_TOOL_NAME,
     description: memoryDescription,
     parameters: memoryParameters,
+    isConcurrencySafe: args => args?.prepare === true,
     output: {
       schema: {
         type: 'object',
@@ -451,20 +519,26 @@ export function createFocusEquateTool({ onDiagnostic = () => {}, services = () =
           summary: { type: 'string' }, key: { type: 'string' },
           imageIds: { type: 'array', items: { type: 'string' } },
           recentSeqs: { type: 'array', items: { type: 'integer' } },
+          trailChars: { type: 'integer' },
         },
       },
       render: (_args, value) => [{ type: 'text', text: value.summary }],
-      presentationMeta: (_args, { imageIds, recentSeqs }) => ({
-        ...(imageIds && { imageIds }), ...(recentSeqs && { recentSeqs }),
+      presentationMeta: (_args, { imageIds, recentSeqs, trailChars }) => ({
+        focusVersion: 71, ...(imageIds && { imageIds }), ...(recentSeqs && { recentSeqs }), ...(trailChars && { trailChars }),
       }),
     },
     async execute(args, exec) {
       const session = exec?.agent?.session;
       const events = readSessionEvents(session);
-      const latest = events.findLast(e => e.type === 'assistant/message');
+      const last = events.findLastIndex(e => e.type === 'assistant/message');
+      const candidate = events[last];
+      const focusId = candidate?.data?.message?.content?.find?.(b => b.type === 'tool-call' && b.name === FOCUS_TOOL_NAME)?.id;
+      const latest = events.slice(last + 1).some(e => ['turn/end', 'step/end', 'user/message'].includes(e.type)
+        || (e.type === 'tool/result' && e.data?.message?.toolCallId === focusId)) ? undefined : candidate;
       const content = latest?.data?.message?.content;
       const siblingCalls = Array.isArray(content) ? content.filter(b => b.type === 'tool-call') : [];
-      if (siblingCalls.length > 1) {
+      const call = findCall(siblingCalls);
+      if (siblingCalls.length > 1 && (!call || args?.prepare !== true)) {
         onDiagnostic({
           event: 'rejected-parallel',
           sessionId: session?.id ?? null,
@@ -472,29 +546,40 @@ export function createFocusEquateTool({ onDiagnostic = () => {}, services = () =
           siblingTools: siblingCalls.map((call) => call?.name).filter(Boolean),
         });
         throw new FocusToolArgsError(
-          `${FOCUS_TOOL_NAME} must be called alone; wait for all sibling tool results to finish first`,
+          `${FOCUS_TOOL_NAME} must be called alone unless registering changes once with prepare set to true`,
         );
       }
-      const history = collectFocusHistory(events, Infinity, session);
-      const before = siblingCalls[0]?.name === FOCUS_TOOL_NAME ? latest.seq : session?.seq;
+      exec?.signal?.throwIfAborted();
+      const before = call ? latest.seq : session?.seq ?? Infinity;
+      const history = collectFocusHistory(events, before, session);
       const layer = validateFocusEquateArgs(args, history, events, before, latest?.data?.turn);
+      const { key } = layer;
+      if (layer.prepare) {
+        if (session && (!call || latest.data.interrupted)) throw new FocusToolArgsError('registration needs one active focus_equate call');
+        return { key, summary: 'Registered for the next fold.' };
+      }
+      if (!layer.entries.length && !isImageUpdate(layer) && (!session?.surface || !preflight)) {
+        throw new FocusToolArgsError('a fold needs a verifiable conversation and budget');
+      }
       const runtime = services();
+      const plan = planAttention(history, layer, args);
+      const ids = availableSelection(plan, session, events, history.selectionSeq);
+      const projection = { ids, links: plan.links, touched: plan.touched };
       let recentSeqs;
       try {
-        if (layer.images) layer.images = history.catalog.selection(layer.images);
-        const ids = layer.images ?? history.currentImages;
-        await verifySelection(ids, history.catalog, runtime.attachments, exec?.signal, layer.images ? { session, llm: runtime.llm } : undefined);
-        if (session?.surface) recentSeqs = preflight?.(session, layer, history, runtime);
+        await verifySelection(ids, history.catalog, runtime.attachments, exec?.signal, { session, llm: runtime.llm });
+        if (session?.surface) recentSeqs = preflight?.(session, layer, history, runtime, projection);
+        exec?.signal?.throwIfAborted();
       } catch (error) {
         exec?.signal?.throwIfAborted();
         throw new FocusToolArgsError(error.message);
       }
-      const { key } = layer;
       return {
         key,
-        summary: layer.entries.length ? `Updated ${layer.entries.length} working memory entries.` : 'Updated image selection.',
-        ...(layer.images && { imageIds: layer.images }),
+        summary: isImageUpdate(layer) ? 'Updated image selection.' : `Updated ${batchEntries(layer).length} working memory entries.`,
+        ...((ids.length || layer.images) && { imageIds: ids }),
         ...(recentSeqs && { recentSeqs }),
+        ...(projection.trailChars && { trailChars: projection.trailChars }),
       };
     },
   };

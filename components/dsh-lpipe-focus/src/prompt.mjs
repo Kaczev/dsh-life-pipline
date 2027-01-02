@@ -16,6 +16,11 @@ may continue to shape you after its immediate purpose has
 ended. A change of topic does not end a commitment or erase
 what you have learned.
 
+What is most recent or prominent is not necessarily
+what matters most. Earlier experiences may still shape
+your responses even when nothing currently draws your
+attention to them.
+
 Some things must influence you without a reminder. Keep them
 directly available. Other experiences need only remain
 recognizable until they become relevant again.
@@ -24,8 +29,9 @@ You cannot anticipate everything that will matter later.
 When your current understanding is incomplete, recall the
 original experience rather than filling gaps with assumptions.
 
-Use \`focus_equate\` when substantial context no longer needs
+Use \`focus_equate\` to register a memory while its significance
+is clear. Fold when substantial context no longer needs
 your attention or a pressure reminder arrives. At critical
 context pressure, fold before continuing other work.
 
-Use \`focus_read\` to recall experiences from this session.`;
+Use \`focus_read\` to recall experiences and images from this session.`;
